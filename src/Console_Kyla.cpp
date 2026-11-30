@@ -10,6 +10,9 @@
 #include <vector>
 #include <charconv>
 #include <cstdint>
+#include <chrono>
+#include <ctime>
+#include <iomanip>
 
 namespace csopesy {
 namespace {
@@ -17,10 +20,14 @@ struct SimpleCommand {
     const char* name;
     CommandType type;
 };
-constexpr std::array<SimpleCommand, 5> SimpleCommands{{
-    {"initialize", CommandType::Initialize}, {"exit", CommandType::Exit},
+constexpr std::array<SimpleCommand, 7> SimpleCommands{{
+    {"initialize", CommandType::Initialize},
+    {"exit", CommandType::Exit},
     {"scheduler-start", CommandType::SchedulerStart},
-    {"scheduler-stop", CommandType::SchedulerStop}, {"report-util", CommandType::ReportUtil}
+    {"scheduler-stop", CommandType::SchedulerStop},
+    {"report-util", CommandType::ReportUtil},
+    {"process-smi", CommandType::ProcessSmi},
+    {"vmstat", CommandType::Vmstat}
 }};
 
 bool isOperational(CommandType type) {
@@ -32,6 +39,8 @@ bool isOperational(CommandType type) {
     case CommandType::SchedulerStart:
     case CommandType::SchedulerStop:
     case CommandType::ReportUtil:
+    case CommandType::ProcessSmi:
+    case CommandType::Vmstat:
         return true;
     default:
         return false;
@@ -353,6 +362,21 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
             return true;
         }
         switch (command.type) {
+        case CommandType::ProcessSmi:
+            terminal::notice(
+                output,
+                "process-smi recognized. Memory report is awaiting Memory Visualization integration.",
+                "INFO"
+            );
+            break;
+
+        case CommandType::Vmstat:
+            terminal::notice(
+                output,
+                "vmstat recognized. Paging statistics are awaiting Memory Manager integration.",
+                "INFO"
+            );
+            break;
         case CommandType::ScreenCreateCustom: {
             if (processes_->findByName(command.processName)) {
                 terminal::notice(
@@ -421,9 +445,48 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
             break;
         }
         case CommandType::ScreenResume: {
-            const auto record = processes_->findActiveByName(command.processName);
-            if (!record || !attachProcess(record->pid, output))
-                terminal::notice(output, "Process " + command.processName + " not found.", "ERROR");
+            const auto record = processes_->findByName(command.processName);
+
+            if (!record) {
+                terminal::notice(
+                    output,
+                    "Process " + command.processName + " not found.",
+                    "ERROR"
+                );
+            }
+            else if (record->memoryAccessViolationAt.has_value()) {
+                const auto time = std::chrono::system_clock::to_time_t(
+                    *record->memoryAccessViolationAt
+                );
+
+                std::tm localTime{};
+        #ifdef _WIN32
+                localtime_s(&localTime, &time);
+        #else
+                localtime_r(&time, &localTime);
+        #endif
+
+                std::ostringstream timestamp;
+                timestamp << std::put_time(&localTime, "%Y-%m-%d %H:%M:%S");
+
+                terminal::notice(
+                    output,
+                    "Process shut down due to memory access violation error that occurred at " +
+                        timestamp.str(),
+                    "ERROR"
+                );
+            }
+            else if (record->state == ProcessState::FINISHED) {
+                terminal::notice(
+                    output,
+                    "Process " + command.processName + " has already finished.",
+                    "INFO"
+                );
+            }
+            else {
+                attachProcess(record->pid, output);
+            }
+
             break;
         }
         case CommandType::ScreenList:

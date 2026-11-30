@@ -270,6 +270,8 @@ void commands(std::ostream& out) {
     box.command("scheduler-start", "Start automatic process generation");
     box.command("scheduler-stop", "Stop automatic process generation");
     box.command("report-util", "Save report to csopesy-log.txt");
+    box.command("process-smi", "Display memory usage and process information");
+    box.command("vmstat", "Display memory and paging statistics");
     box.border();
 }
 void notice(std::ostream& out, const std::string& message, const std::string& kind) {

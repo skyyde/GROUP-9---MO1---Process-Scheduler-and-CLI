@@ -17,8 +17,10 @@
 namespace csopesy {
 
 enum class CommandType {
-    Empty, Invalid, Initialize, Exit, ScreenCreate, ScreenCreateCustom,
-    ScreenResume, ScreenList, SchedulerStart, SchedulerStop, ReportUtil
+    Empty, Invalid, Initialize, Exit,
+    ScreenCreate, ScreenCreateCustom, ScreenResume, ScreenList,
+    SchedulerStart, SchedulerStop, ReportUtil,
+    ProcessSmi, Vmstat
 };
 
 struct Command {

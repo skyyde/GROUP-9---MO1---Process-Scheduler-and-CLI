@@ -67,6 +67,7 @@ struct Process {
     std::optional<std::uint64_t> assignedCore;
     std::optional<std::uint64_t> lastCore;
     std::optional<ProcessTime> finishedAt;
+    std::optional<ProcessTime> memoryAccessViolationAt;
     ProcessProgram program;
     InstructionProgress progress;
     std::map<std::string, std::uint16_t> variables;
