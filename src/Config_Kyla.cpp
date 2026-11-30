@@ -107,6 +107,8 @@ Config parseConfig(std::istream& input) {
         readNumber(values, "min-ins", 1, MaxConfigCycles),
         readNumber(values, "max-ins", 1, MaxConfigCycles),
         readNumber(values, "delays-per-exec", 0, MaxConfigCycles),
+
+        // MO2 
         readNumber(values, "max-overall-mem", MinMemorySize, MaxMemorySize),
         readNumber(values, "mem-per-frame", MinMemorySize, MaxMemorySize),
         readNumber(values, "min-mem-per-proc", MinMemorySize, MaxMemorySize),
