@@ -43,7 +43,11 @@ void writeConfig(const fs::path& path, const Scenario& scenario) {
         << "batch-process-freq " << scenario.frequency << '\n'
         << "min-ins " << scenario.minInstructions << '\n'
         << "max-ins " << scenario.maxInstructions << '\n'
-        << "delays-per-exec " << scenario.delay << '\n';
+        << "delays-per-exec " << scenario.delay << '\n'
+        << "max-overall-mem 16384\n"
+        << "mem-per-frame 64\n"
+        << "min-mem-per-proc 64\n"
+        << "max-mem-per-proc 4096\n";
 }
 
 std::uint64_t totalProgress(const ProcessRegistry& registry) {

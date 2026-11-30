@@ -21,7 +21,7 @@ struct Config {
     std::uint64_t maxIns;
     std::uint64_t delaysPerExec;
 
-    // MO2 memory settings
+    // MO2 memory configuration
     std::uint64_t maxOverallMem;
     std::uint64_t memPerFrame;
     std::uint64_t minMemPerProc;

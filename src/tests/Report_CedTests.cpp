@@ -98,7 +98,11 @@ int main() {
     {
         std::ofstream config(configPath);
         config << "num-cpu 2\nscheduler \"rr\"\nquantum-cycles 5\n"
-                  "batch-process-freq 1\nmin-ins 1\nmax-ins 2\ndelays-per-exec 0\n";
+                  "batch-process-freq 1\nmin-ins 1\nmax-ins 2\ndelays-per-exec 0\n"
+                  "max-overall-mem 16384\n"
+                  "mem-per-frame 64\n"
+                  "min-mem-per-proc 64\n"
+                  "max-mem-per-proc 4096\n";
     }
     const auto previousPath = std::filesystem::current_path();
     try {

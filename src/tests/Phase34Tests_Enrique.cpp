@@ -92,7 +92,11 @@ struct Emulator {
         std::ofstream file(configPath);
         file << "num-cpu " << cpus << "\nscheduler \"" << policy << "\"\nquantum-cycles " << quantum
              << "\nbatch-process-freq 1\nmin-ins " << minIns << "\nmax-ins " << maxIns
-             << "\ndelays-per-exec " << delay << '\n';
+             << "\ndelays-per-exec " << delay
+             << "\nmax-overall-mem 16384"
+             << "\nmem-per-frame 64"
+             << "\nmin-mem-per-proc 64"
+             << "\nmax-mem-per-proc 4096\n";
         file.close();
         console = std::make_unique<Console>(configPath.string());
         if (backend) console->setBackend(backend);
