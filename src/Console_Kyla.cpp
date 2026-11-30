@@ -47,11 +47,10 @@ bool isOperational(CommandType type) {
     }
 }
 
-bool isValidMemorySize(std::uint64_t size, const Config& config) {
-    return size != 0 &&
-           (size & (size - 1)) == 0 &&
-           size >= config.minMemPerProc &&
-           size <= config.maxMemPerProc;
+bool isValidMemorySize(std::uint64_t size) {
+    return size >= 64 &&
+           size <= 65536 &&
+           (size & (size - 1)) == 0;
 }
 
 bool validCustomInstructions(const std::string& instructions) {
@@ -352,7 +351,7 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
         }
         if ((command.type == CommandType::ScreenCreate ||
             command.type == CommandType::ScreenCreateCustom) &&
-            !isValidMemorySize(command.memorySize, *config_)) {
+            !isValidMemorySize(command.memorySize)) {
             terminal::notice(output, "invalid memory allocation", "ERROR");
             return true;
         }
