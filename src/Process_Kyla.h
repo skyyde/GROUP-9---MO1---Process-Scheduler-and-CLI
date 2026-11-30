@@ -17,7 +17,8 @@
 namespace csopesy {
 
 class Console;
-class InstructionProgram; // Enrique will define this in Phase 3.
+class InstructionProgram;
+class MemoryManager;
 using ProcessId = std::uint64_t;
 using ProcessTime = std::chrono::system_clock::time_point;
 enum class ProcessState { READY, RUNNING, SLEEPING, FINISHED };
@@ -68,6 +69,7 @@ struct Process {
     std::optional<std::uint64_t> lastCore;
     std::optional<ProcessTime> finishedAt;
     std::optional<ProcessTime> memoryAccessViolationAt;
+    std::uint64_t memorySize = 0; // Virtual address space in bytes; zero means none.
     ProcessProgram program;
     InstructionProgress progress;
     std::map<std::string, std::uint16_t> variables;
@@ -91,7 +93,10 @@ public:
     // They are case-sensitive and stay reserved after a process finishes.
     static bool validName(const std::string& name) noexcept;
     Config configuration() const noexcept { return config_; }
-    ProcessId createProcess(std::string name, ProcessProgram program = {});
+    // The memory manager is installed once, before any process can be dispatched.
+    void setMemoryManager(MemoryManager* memory) noexcept;
+    ProcessId createProcess(std::string name, ProcessProgram program = {},
+                            std::uint64_t memorySize = 0);
     void attachProgram(ProcessId pid, std::shared_ptr<const InstructionProgram> program);
 
     std::optional<Process> findByPid(ProcessId pid) const; // Includes finished processes.
@@ -125,6 +130,7 @@ private:
     // The console creates this after validating the config.
     explicit ProcessRegistry(const Config& validatedConfig);
     const Config config_;
+    MemoryManager* memory_ = nullptr; // Not owned; set before workers start.
     mutable std::mutex mutex_; // Protects both maps and all process data.
     std::map<ProcessId, Process> records_;
     std::map<std::string, ProcessId> names_;

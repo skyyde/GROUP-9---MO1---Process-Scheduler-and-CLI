@@ -11,8 +11,8 @@
  * - Dispatch processes; handle sleeping and resumption
  * - Execution delays, CPU core occupancy tracking, thread-safe scheduling
  *
- * TODO: NOT IMPLEMENTED YET
- * Reserved for Phase 4; excluded from the Phase 1 build.
+ * 
+ * 
  */
 //Phase 4: CPU scheduler
 #pragma once
@@ -38,6 +38,8 @@
 #include <vector>
 
 namespace csopesy {
+
+class MemoryManager;
 
 inline constexpr std::chrono::milliseconds DefaultTickInterval{10};
 
@@ -125,10 +127,12 @@ public:
     void shutdown() noexcept override;
     RuntimeStatus status() const override;
     ProcessId createProcess(const std::string& name) override;
+    ProcessId createProcess(const std::string& name, std::uint64_t memorySize) override;
     void startGeneration() override;
     void stopGeneration() override;
 
     CpuScheduler* scheduler() noexcept { return scheduler_.get(); }
+    MemoryManager* memory() noexcept { return memory_.get(); }
     std::shared_ptr<const InstructionProgram> programFor(const std::string& name);
 
 private:
@@ -138,8 +142,11 @@ private:
     ProcessRegistry* registry_ = nullptr;
     std::unique_ptr<AutoGenerator> generator_;
     std::unique_ptr<CpuScheduler> scheduler_;
+    std::unique_ptr<MemoryManager> memory_;
     std::mutex createMutex_;
     std::mt19937_64 rng_;
+
+    std::uint64_t rollMemorySize();
 };
 
 }

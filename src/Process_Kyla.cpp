@@ -1,6 +1,8 @@
 // Kyla - Phase 2: process creation, state changes and data storage.
 #include "Process_Kyla.h"
 
+#include "MemoryManager_Nicos.h"
+
 #include <limits>
 #include <utility>
 
@@ -31,6 +33,8 @@ ProcessId detail::allocatePid(std::atomic<ProcessId>& next) {
 
 ProcessRegistry::ProcessRegistry(const Config& validatedConfig) : config_(validatedConfig) {}
 
+void ProcessRegistry::setMemoryManager(MemoryManager* memory) noexcept { memory_ = memory; }
+
 bool ProcessRegistry::validName(const std::string& name) noexcept {
     if (name.empty() || name.size() > 64) return false;
     for (const char c : name) {
@@ -40,7 +44,8 @@ bool ProcessRegistry::validName(const std::string& name) noexcept {
     return true;
 }
 
-ProcessId ProcessRegistry::createProcess(std::string name, ProcessProgram program) {
+ProcessId ProcessRegistry::createProcess(std::string name, ProcessProgram program,
+                                         std::uint64_t memorySize) {
     if (!validName(name)) throw ProcessError("Process name must use 1-64 ASCII letters, digits, '_' or '-'.");
     if ((program.staticInstructionCount == 0) != (program.totalInstructions == 0)) {
         throw ProcessError("Empty programs require both instruction counts to be zero.");
@@ -56,6 +61,7 @@ ProcessId ProcessRegistry::createProcess(std::string name, ProcessProgram progra
     process.name = std::move(name);
     process.createdAt = std::chrono::system_clock::now();
     process.program = std::move(program);
+    process.memorySize = memorySize;
     auto inserted = records_.emplace(pid, std::move(process));
     try {
         names_.emplace(inserted.first->second.name, pid);
@@ -147,6 +153,10 @@ void ProcessRegistry::dispatch(ProcessId pid, std::uint64_t coreId) {
     if (atEnd(process)) throw ProcessError("Completed progress must be finalized before dispatch.");
     for (const auto& entry : records_) {
         if (entry.second.assignedCore == coreId) throw ProcessError("Core is already assigned.");
+    }
+    // Allocate first: if this throws, the process stays READY and unassigned.
+    if (memory_ && process.memorySize > 0 && !memory_->isAllocated(pid)) {
+        memory_->allocateProcess(pid, process.memorySize);
     }
     process.assignedCore = coreId;
     process.lastCore = coreId;
@@ -252,6 +262,7 @@ bool ProcessRegistry::complete(ProcessId pid) {
     process.remainingSleepTicks = 0;
     process.remainingQuantum = 0;
     process.remainingExecutionDelay = 0;
+    if (memory_) memory_->freeProcess(pid);
     return true;
 }
 

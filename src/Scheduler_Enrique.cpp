@@ -11,13 +11,15 @@
  * - Dispatch processes; handle sleeping and resumption
  * - Execution delays, CPU core occupancy tracking, thread-safe scheduling
  *
- * TODO: NOT IMPLEMENTED YET
- * Reserved for Phase 4; excluded from the Phase 1 build.
+ * 
  */
 #include "Scheduler_Enrique.h"
 
+#include "MemoryManager_Nicos.h"
+
 #include <fstream>
 #include <stdexcept>
+#include <vector>
 
 namespace csopesy {
 
@@ -267,6 +269,8 @@ void SchedulerBackend::initialize(const Config& config, ProcessRegistry& registr
     if (scheduler_) throw std::logic_error("Scheduler backend is already initialized.");
     config_ = config;
     registry_ = &registry;
+    memory_ = std::make_unique<MemoryManager>(config);
+    registry.setMemoryManager(memory_.get());
     scheduler_ = std::make_unique<CpuScheduler>(config, registry);
     generator_ = std::make_unique<AutoGenerator>(config.batchProcessFreq, registry,
                                                  [this](const std::string& name) { createProcess(name); });
@@ -295,12 +299,27 @@ std::shared_ptr<const InstructionProgram> SchedulerBackend::programFor(const std
 }
 
 ProcessId SchedulerBackend::createProcess(const std::string& name) {
+    return createProcess(name, rollMemorySize());
+}
+
+ProcessId SchedulerBackend::createProcess(const std::string& name, std::uint64_t memorySize) {
     std::lock_guard<std::mutex> lock(createMutex_);
     if (!scheduler_ || !registry_) throw std::logic_error("Initialize the scheduler before creating processes.");
     const auto program = programFor(name);
-    const auto pid = registry_->createProcess(name, program->processProgram(program));
+    const auto pid = registry_->createProcess(name, program->processProgram(program), memorySize);
     scheduler_->admit(pid);
     return pid;
+}
+
+// scheduler-start processes roll a power-of-2 size within the configured range.
+std::uint64_t SchedulerBackend::rollMemorySize() {
+    std::vector<std::uint64_t> choices;
+    for (std::uint64_t size = config_->minMemPerProc;
+         size > 0 && size <= config_->maxMemPerProc; size *= 2) {
+        choices.push_back(size);
+    }
+    if (choices.empty()) return config_->minMemPerProc;
+    return choices[rng_() % choices.size()];
 }
 
 void SchedulerBackend::startGeneration() {
