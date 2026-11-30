@@ -609,7 +609,7 @@ void testBackgroundExecution() {
     auto backend = std::make_shared<SchedulerBackend>(options, std::chrono::milliseconds(1));
     Emulator emu(2, "rr", 3, 0, backend, 200, 300);
     std::ostringstream out;
-    emu.console->executeLine("screen -s p01", out); // Attaches to the process screen.
+    emu.console->executeLine("screen -s p01 64", out); // Attaches to the process screen.
     check(out.str().find("Created process p01") != std::string::npos, "screen -s created and attached p01");
     const auto before = emu.registry().findByName("p01")->progress.executedInstructions;
     // The console thread does nothing here, like a blocked std::getline.

@@ -94,7 +94,8 @@ void runConfigurationMatrix(const fs::path& root) {
               "matrix config " + std::to_string(index) + " creates configured CPU cores");
         output.str(std::string{});
         output.clear();
-        console.executeLine("screen -s matrix-process", output);
+        console.executeLine("screen -s matrix-process 64", output);
+        console.executeLine("screen -s manual 64", output);
         check(contains(output.str(), "PROCESS MONITOR"),
               "matrix config " + std::to_string(index) + " accepts process creation");
         output.str(std::string{});

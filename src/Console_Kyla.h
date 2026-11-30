@@ -11,6 +11,7 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <cstdint>
 
 namespace csopesy {
 
@@ -23,6 +24,7 @@ struct Command {
     CommandType type;
     std::string processName;
     std::string error;
+    std::uint64_t memorySize = 0;
 };
 
 Command parseCommand(const std::string& line);
@@ -40,7 +42,15 @@ public:
     virtual void initialize(const Config&, ProcessRegistry&) = 0;
     virtual void shutdown() noexcept = 0;
     virtual RuntimeStatus status() const = 0;
+
+    // MO2: pass the requested process memory size to the backend.
     virtual ProcessId createProcess(const std::string& name) = 0;
+    virtual ProcessId createProcess(
+        const std::string& name,
+        std::uint64_t memorySize) {
+        (void)memorySize;
+        return createProcess(name);
+    }
     virtual void startGeneration() = 0;
     virtual void stopGeneration() = 0;
 };

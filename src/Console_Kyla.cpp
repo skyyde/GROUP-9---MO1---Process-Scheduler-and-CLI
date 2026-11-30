@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
+#include <charconv>
+#include <cstdint>
 
 namespace csopesy {
 namespace {
@@ -34,6 +36,13 @@ bool isOperational(CommandType type) {
         return false;
     }
 }
+
+bool isValidMemorySize(std::uint64_t size, const Config& config) {
+    return size != 0 &&
+           (size & (size - 1)) == 0 &&
+           size >= config.minMemPerProc &&
+           size <= config.maxMemPerProc;
+}
 } // namespace
 
 Command parseCommand(const std::string& line) {
@@ -58,12 +67,45 @@ Command parseCommand(const std::string& line) {
         if (tokens.size() == 2 && tokens[1] == "-ls") {
             return {CommandType::ScreenList, {}, {}};
         }
-        if (tokens.size() == 3 && (tokens[1] == "-s" || tokens[1] == "-r")) {
-            return {tokens[1] == "-s" ? CommandType::ScreenCreate : CommandType::ScreenResume,
-                    tokens[2], {}};
+
+        if (tokens.size() == 3 && tokens[1] == "-r") {
+            return {CommandType::ScreenResume, tokens[2], {}};
         }
-        return {CommandType::Invalid, {},
-                "Usage: screen -s <process_name> | screen -r <process_name> | screen -ls."};
+
+        if (tokens.size() == 4 && tokens[1] == "-s") {
+            std::uint64_t memorySize = 0;
+
+            const auto& memoryToken = tokens[3];
+
+            const auto result = std::from_chars(
+                memoryToken.data(),
+                memoryToken.data() + memoryToken.size(),
+                memorySize
+            );
+
+            if (memoryToken.empty() ||
+                result.ec != std::errc{} ||
+                result.ptr != memoryToken.data() + memoryToken.size()) {
+                return {
+                    CommandType::Invalid,
+                    {},
+                    "invalid memory allocation"
+                };
+            }
+
+            return {
+                CommandType::ScreenCreate,
+                tokens[2],
+                {},
+                memorySize
+            };
+        }
+
+        return {
+            CommandType::Invalid,
+            {},
+            "Usage: screen -s <process_name> <mem_size> | screen -r <process_name> | screen -ls."
+        };
     }
     return {CommandType::Invalid, {}, "Unknown command '" + tokens[0] + "'."};
 }
@@ -220,6 +262,10 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
                 return true;
             }
         }
+        if (command.type == CommandType::ScreenCreate && !isValidMemorySize(command.memorySize, *config_)) {
+            terminal::notice(output, "invalid memory allocation", "ERROR");
+            return true;
+        }
         const auto handler = handlers_.find(command.type);
         if (handler != handlers_.end()) {
             handler->second(command, *config_, output);
@@ -233,7 +279,10 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
                        runtimeStatus().scheduler == ServiceState::Unavailable) {
                 terminal::notice(output, "Unavailable: process creation requires the instruction and CPU scheduler backends.", "UNAVAILABLE");
             } else {
-                const auto pid = backend_->createProcess(command.processName);
+                const auto pid = backend_->createProcess(
+                    command.processName,
+                    command.memorySize
+                );
                 // A fast process may finish before attachment. Show its final
                 // information for this initial create, but never allow resume.
                 const auto record = processes_->findByPid(pid);
