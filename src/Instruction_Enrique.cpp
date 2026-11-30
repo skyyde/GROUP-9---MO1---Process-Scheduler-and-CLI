@@ -19,9 +19,12 @@
  // Phase 3: process instructions.
 #include "Instruction_Enrique.h"
 
+#include "MemoryManager_Nicos.h"
+
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <sstream>
 
@@ -84,6 +87,12 @@ std::uint64_t flatten(const std::vector<Instruction>& list, std::uint64_t depth,
             break;
         case Opcode::Sleep:
             break;
+        case Opcode::Read:
+            requireVariable(instruction.target, "READ");
+            break;
+        case Opcode::Write:
+            requireOperand(instruction.first, "WRITE");
+            break;
         case Opcode::For:
             if (depth >= MaxForNesting) {
                 throw InstructionError("FOR loops can be nested at most " +
@@ -132,6 +141,12 @@ std::string operandText(const Operand& operand) {
     return operand.isVariable() ? operand.name : std::to_string(operand.value);
 }
 
+std::string hexAddress(std::uint64_t address) {
+    std::ostringstream out;
+    out << "0x" << std::hex << address;
+    return out.str();
+}
+
 void render(const std::vector<Instruction>& list, std::ostream& out, int indent, bool inside) {
     for (std::size_t i = 0; i < list.size(); ++i) {
         const auto& ins = list[i];
@@ -157,6 +172,12 @@ void render(const std::vector<Instruction>& list, std::ostream& out, int indent,
             break;
         case Opcode::Sleep:
             out << "SLEEP(" << static_cast<unsigned>(ins.sleepTicks) << ')';
+            break;
+        case Opcode::Read:
+            out << "READ(" << ins.target << ", " << hexAddress(ins.address) << ')';
+            break;
+        case Opcode::Write:
+            out << "WRITE(" << hexAddress(ins.address) << ", " << operandText(ins.first) << ')';
             break;
         case Opcode::For:
             out << "FOR([\n";
@@ -225,6 +246,33 @@ private:
         return std::isdigit(c) || text_[pos_] == '-' || text_[pos_] == '+';
     }
 
+    std::uint64_t hexDigitValue(char c) const {
+        const auto u = static_cast<unsigned char>(c);
+        if (u >= '0' && u <= '9') return u - '0';
+        if (u >= 'a' && u <= 'f') return 10 + (u - 'a');
+        return 10 + (u - 'A');
+    }
+
+    // READ/WRITE addresses are hexadecimal, e.g. 0x500.
+    std::uint64_t memoryAddress(const char* what) {
+        skipSpace();
+        if (pos_ + 1 >= text_.size() || text_[pos_] != '0' ||
+            (text_[pos_ + 1] != 'x' && text_[pos_ + 1] != 'X')) {
+            fail(std::string(what) + " needs a hexadecimal address like 0x500.");
+        }
+        pos_ += 2;
+        const auto start = pos_;
+        std::uint64_t value = 0;
+        while (pos_ < text_.size() && std::isxdigit(static_cast<unsigned char>(text_[pos_]))) {
+            if (value <= (std::numeric_limits<std::uint64_t>::max() >> 4)) {
+                value = value * 16 + hexDigitValue(text_[pos_]);
+            }
+            ++pos_;
+        }
+        if (start == pos_) fail(std::string(what) + " needs hexadecimal digits after 0x.");
+        return value;
+    }
+
     long long integer() {
         skipSpace();
         bool negative = false;
@@ -279,11 +327,41 @@ private:
         return ins;
     }
 
+    // MO2 screen -c form without parentheses: DECLARE varA 10; WRITE 0x500 varA.
+    Instruction spaceForm(const std::string& upper, const std::string& rawName) {
+        if (upper == "DECLARE") {
+            const auto target = identifier();
+            if (!atNumber()) fail("DECLARE needs a number as its value.");
+            return Instruction::declare(target, integer());
+        }
+        if (upper == "ADD" || upper == "SUBTRACT") {
+            const auto target = identifier();
+            const auto a = operand();
+            const auto b = operand();
+            return upper == "ADD" ? Instruction::add(target, a, b) : Instruction::subtract(target, a, b);
+        }
+        if (upper == "READ") {
+            const auto target = identifier();
+            return Instruction::read(target, memoryAddress("READ"));
+        }
+        if (upper == "WRITE") {
+            const auto address = memoryAddress("WRITE");
+            return Instruction::write(address, operand());
+        }
+        if (upper == "SLEEP") {
+            const auto ticks = unsignedInteger("SLEEP");
+            if (ticks > 255) fail("SLEEP takes a uint8 value (0-255).");
+            return Instruction::sleep(static_cast<std::uint8_t>(ticks));
+        }
+        fail("Unknown instruction '" + rawName + "'.");
+    }
+
     Instruction instruction() {
         const auto name = identifier();
         std::string upper = name;
         std::transform(upper.begin(), upper.end(), upper.begin(),
                        [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        if (!peek('(')) return spaceForm(upper, name);
         expect('(');
         Instruction ins;
         if (upper == "PRINT") {
@@ -304,6 +382,14 @@ private:
             const auto ticks = unsignedInteger("SLEEP");
             if (ticks > 255) fail("SLEEP takes a uint8 value (0-255).");
             ins = Instruction::sleep(static_cast<std::uint8_t>(ticks));
+        } else if (upper == "READ") {
+            const auto target = identifier();
+            expect(',');
+            ins = Instruction::read(target, memoryAddress("READ"));
+        } else if (upper == "WRITE") {
+            const auto address = memoryAddress("WRITE");
+            expect(',');
+            ins = Instruction::write(address, operand());
         } else if (upper == "FOR") {
             expect('[');
             auto body = sequence(true);
@@ -349,7 +435,14 @@ Operand pickOperand(std::mt19937_64& rng) {
                                                                              : between(rng, 0, 100)));
 }
 
-Instruction randomLeaf(std::mt19937_64& rng) {
+// Even-aligned address within [0, maxMemoryAddress] so generated processes stay alive.
+Instruction randomMemoryAccess(std::mt19937_64& rng, std::uint64_t maxMemoryAddress) {
+    const auto address = between(rng, 0, maxMemoryAddress / 2) * 2;
+    if (between(rng, 0, 1) == 0) return Instruction::read(pickVariable(rng), address);
+    return Instruction::write(address, pickOperand(rng));
+}
+
+Instruction randomLeaf(std::mt19937_64& rng, std::uint64_t maxMemoryAddress) {
     const auto roll = between(rng, 1, 100);
     if (roll <= 30) {
         switch (between(rng, 0, 2)) {
@@ -361,12 +454,14 @@ Instruction randomLeaf(std::mt19937_64& rng) {
     if (roll <= 45) return Instruction::declare(pickVariable(rng), static_cast<long long>(between(rng, 0, 1000)));
     if (roll <= 70) return Instruction::add(pickVariable(rng), pickOperand(rng), pickOperand(rng));
     if (roll <= 95) return Instruction::subtract(pickVariable(rng), pickOperand(rng), pickOperand(rng));
+    if (maxMemoryAddress >= 2) return randomMemoryAccess(rng, maxMemoryAddress);
     const auto ticks = between(rng, 0, 9) == 0 ? between(rng, 0, 255) : between(rng, 1, 10);
     return Instruction::sleep(static_cast<std::uint8_t>(ticks));
 }
 
 // Builds instructions whose counted total is exactly `budget`.
-std::vector<Instruction> randomBlock(std::uint64_t budget, std::uint64_t depth, std::mt19937_64& rng) {
+std::vector<Instruction> randomBlock(std::uint64_t budget, std::uint64_t depth, std::mt19937_64& rng,
+                                     std::uint64_t maxMemoryAddress) {
     std::vector<Instruction> list;
     std::uint64_t remaining = budget;
     while (remaining > 0) {
@@ -376,10 +471,10 @@ std::vector<Instruction> randomBlock(std::uint64_t budget, std::uint64_t depth, 
             const auto repeats = between(rng, 2, std::min(repeatCap, remaining));
             const auto bodyCap = std::min<std::uint64_t>(remaining / repeats, remaining > 1000000 ? remaining : 8);
             const auto bodyBudget = between(rng, 1, std::max<std::uint64_t>(1, bodyCap));
-            list.push_back(Instruction::forLoop(randomBlock(bodyBudget, depth + 1, rng), repeats));
+            list.push_back(Instruction::forLoop(randomBlock(bodyBudget, depth + 1, rng, maxMemoryAddress), repeats));
             remaining -= repeats * bodyBudget;
         } else {
-            list.push_back(randomLeaf(rng));
+            list.push_back(randomLeaf(rng, maxMemoryAddress));
             --remaining;
         }
     }
@@ -409,6 +504,8 @@ const char* opcodeName(Opcode opcode) noexcept {
     case Opcode::Subtract: return "SUBTRACT";
     case Opcode::Sleep: return "SLEEP";
     case Opcode::For: return "FOR";
+    case Opcode::Read: return "READ";
+    case Opcode::Write: return "WRITE";
     }
     return "UNKNOWN";
 }
@@ -484,6 +581,22 @@ Instruction Instruction::sleep(std::uint8_t ticks) {
     return ins;
 }
 
+Instruction Instruction::read(std::string variable, std::uint64_t address) {
+    Instruction ins;
+    ins.opcode = Opcode::Read;
+    ins.target = std::move(variable);
+    ins.address = address;
+    return ins;
+}
+
+Instruction Instruction::write(std::uint64_t address, Operand value) {
+    Instruction ins;
+    ins.opcode = Opcode::Write;
+    ins.address = address;
+    ins.first = std::move(value);
+    return ins;
+}
+
 Instruction Instruction::forLoop(std::vector<Instruction> body, std::uint64_t repeats) {
     Instruction ins;
     ins.opcode = Opcode::For;
@@ -556,21 +669,40 @@ StepResult executeNext(const InstructionProgram& program, ExecutionState& state,
         return result;
     }
 
-    // Undeclared variables are created with 0.
+    // Undeclared variables are created with 0, unless the symbol table is full.
     auto read = [&](const Operand& operand) -> long long {
         if (!operand.isVariable()) return operand.value;
         auto found = state.variables.find(operand.name);
         if (found == state.variables.end()) {
+            if (state.variables.size() >= MaxVariables) return 0; // Extra declarations are ignored.
             found = state.variables.emplace(operand.name, 0).first;
             result.writes.emplace_back(operand.name, 0);
         }
         return found->second;
     };
-    // Results are clamped to 0-65535.
+    // Results are clamped to 0-65535; new variables beyond the symbol table are ignored.
     auto write = [&](const std::string& name, long long value) {
         const auto clamped = clampToUint16(value);
+        if (state.variables.find(name) == state.variables.end() &&
+            state.variables.size() >= MaxVariables) {
+            return;
+        }
         state.variables[name] = clamped;
         result.writes.emplace_back(name, clamped);
+    };
+    // Memory access outside the address space shuts the process down.
+    auto memoryWrite = [&](std::uint64_t address, std::uint16_t value) {
+        if (!state.memory) {
+            result.accessViolation = true;
+            result.violationAddress = address;
+            return;
+        }
+        try {
+            state.memory->write(state.pid, address, value);
+        } catch (const MemoryAccessViolationError&) {
+            result.accessViolation = true;
+            result.violationAddress = address;
+        }
     };
 
     const auto& ins = program.slot(state.progress.currentInstruction).instruction;
@@ -606,6 +738,23 @@ StepResult executeNext(const InstructionProgram& program, ExecutionState& state,
     case Opcode::Sleep:
         result.sleepTicks = ins.sleepTicks;
         break;
+    case Opcode::Read: {
+        if (!state.memory) {
+            result.accessViolation = true;
+            result.violationAddress = ins.address;
+            break;
+        }
+        try {
+            write(ins.target, state.memory->read(state.pid, ins.address));
+        } catch (const MemoryAccessViolationError&) {
+            result.accessViolation = true;
+            result.violationAddress = ins.address;
+        }
+        break;
+    }
+    case Opcode::Write:
+        memoryWrite(ins.address, static_cast<std::uint16_t>(read(ins.first)));
+        break;
     case Opcode::For:
         throw InstructionError("Internal error: executor stopped on a FOR header.");
     }
@@ -638,13 +787,22 @@ std::shared_ptr<const InstructionProgram> loadProgramFile(const std::string& pat
     }
 }
 
+// screen -c strings: 1-50 semicolon-separated instructions.
+std::shared_ptr<const InstructionProgram> compileCustomProgram(const std::string& text) {
+    const auto program = parseAndCompile(text);
+    const auto count = program->staticInstructionCount();
+    if (count < 1 || count > MaxCustomInstructions) throw InstructionError("invalid command");
+    return program;
+}
+
 std::shared_ptr<const InstructionProgram> generateProgram(std::uint64_t minIns, std::uint64_t maxIns,
-                                                          std::mt19937_64& rng, GeneratorMode mode) {
+                                                          std::mt19937_64& rng, GeneratorMode mode,
+                                                          std::uint64_t maxMemoryAddress) {
     if (minIns == 0 || minIns > maxIns) throw InstructionError("Generator needs 1 <= min-ins <= max-ins.");
     const auto total = between(rng, minIns, maxIns);
     auto program = InstructionProgram::compile(mode == GeneratorMode::Predetermined
                                                    ? predeterminedProgram(total)
-                                                   : randomBlock(total, 0, rng));
+                                                   : randomBlock(total, 0, rng, maxMemoryAddress));
     if (program->totalInstructions() != total) {
         throw InstructionError("Internal error: generated program has the wrong length.");
     }
@@ -652,4 +810,3 @@ std::shared_ptr<const InstructionProgram> generateProgram(std::uint64_t minIns, 
 }
 
 }
-

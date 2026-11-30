@@ -31,15 +31,19 @@
 
 namespace csopesy {
 
+class MemoryManager;
+
 inline constexpr std::uint16_t MaxUint16 = 65535;
 inline constexpr std::size_t MaxForNesting = 3;
+// screen -c accepts 1-50 instructions.
+inline constexpr std::size_t MaxCustomInstructions = 50;
 
 class InstructionError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
 
-enum class Opcode { Print, Declare, Add, Subtract, Sleep, For };
+enum class Opcode { Print, Declare, Add, Subtract, Sleep, For, Read, Write };
 
 const char* opcodeName(Opcode opcode) noexcept;
 std::uint16_t clampToUint16(long long value) noexcept;
@@ -72,6 +76,9 @@ struct Instruction {
     // SLEEP
     std::uint8_t sleepTicks = 0;
 
+    // READ / WRITE: hexadecimal memory address.
+    std::uint64_t address = 0;
+
     // FOR
     std::vector<Instruction> body;
     std::uint64_t repeats = 0;
@@ -83,6 +90,8 @@ struct Instruction {
     static Instruction add(std::string target, Operand first, Operand second);
     static Instruction subtract(std::string target, Operand first, Operand second);
     static Instruction sleep(std::uint8_t ticks);
+    static Instruction read(std::string variable, std::uint64_t address);
+    static Instruction write(std::uint64_t address, Operand value);
     static Instruction forLoop(std::vector<Instruction> body, std::uint64_t repeats);
 };
 
@@ -113,6 +122,9 @@ private:
 struct ExecutionState {
     InstructionProgress progress;
     std::map<std::string, std::uint16_t> variables;
+    // MO2 memory context for READ/WRITE; null with pid 0 when there is none.
+    MemoryManager* memory = nullptr;
+    ProcessId pid = 0;
 };
 
 struct StepResult {
@@ -122,6 +134,8 @@ struct StepResult {
     std::vector<std::pair<std::string, std::uint16_t>> writes;
     std::optional<std::uint8_t> sleepTicks;
     bool finished = false;
+    bool accessViolation = false; // READ/WRITE outside the address space.
+    std::uint64_t violationAddress = 0;
 };
 
 void normalizePosition(const InstructionProgram& program, InstructionProgress& progress);
@@ -136,12 +150,16 @@ StepResult executeNext(const InstructionProgram& program, ExecutionState& state,
 std::vector<Instruction> parseProgram(const std::string& text);
 std::shared_ptr<const InstructionProgram> parseAndCompile(const std::string& text);
 std::shared_ptr<const InstructionProgram> loadProgramFile(const std::string& path);
+// MO2: compiles a screen -c instruction string (1-50 semicolon-separated instructions).
+std::shared_ptr<const InstructionProgram> compileCustomProgram(const std::string& text);
 
 enum class GeneratorMode { Random, Predetermined };
 
-// totalInstructions is between minIns and maxIns.
+// totalInstructions is between minIns and maxIns. maxMemoryAddress is the
+// highest byte offset READ/WRITE may use; 0 keeps the generator memory-free.
 std::shared_ptr<const InstructionProgram> generateProgram(std::uint64_t minIns, std::uint64_t maxIns,
                                                           std::mt19937_64& rng,
-                                                          GeneratorMode mode = GeneratorMode::Random);
+                                                          GeneratorMode mode = GeneratorMode::Random,
+                                                          std::uint64_t maxMemoryAddress = 0);
 
 } 

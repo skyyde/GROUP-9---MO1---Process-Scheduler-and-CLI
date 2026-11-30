@@ -17,11 +17,15 @@
 namespace csopesy {
 
 class Console;
-class InstructionProgram;
+class InstructionProgram; // Enrique will define this in Phase 3.
 class MemoryManager;
 using ProcessId = std::uint64_t;
 using ProcessTime = std::chrono::system_clock::time_point;
 enum class ProcessState { READY, RUNNING, SLEEPING, FINISHED };
+
+// MO2 symbol table segment: 64 bytes hold at most 32 uint16 variables.
+inline constexpr std::uint64_t SymbolTableSize = 64;
+inline constexpr std::uint64_t MaxVariables = 32;
 
 class ProcessError : public std::runtime_error {
 public:
@@ -69,10 +73,12 @@ struct Process {
     std::optional<std::uint64_t> lastCore;
     std::optional<ProcessTime> finishedAt;
     std::optional<ProcessTime> memoryAccessViolationAt;
+    std::uint64_t memoryAccessViolationAddress = 0; // Invalid hexadecimal address.
     std::uint64_t memorySize = 0; // Virtual address space in bytes; zero means none.
     ProcessProgram program;
     InstructionProgress progress;
     std::map<std::string, std::uint16_t> variables;
+    std::map<std::string, std::uint16_t> symbolSlots; // Variable name -> symbol table slot.
     std::vector<PrintLogEntry> printLogs;
     std::uint64_t remainingSleepTicks = 0;
     std::uint64_t remainingQuantum = 0;
@@ -118,6 +124,8 @@ public:
     void setSleepTicks(ProcessId pid, std::uint64_t remaining); // Stores the scheduler's remaining ticks.
     void wake(ProcessId pid); // Requires SLEEPING with zero ticks left.
     bool complete(ProcessId pid); // Requires final progress; returns false if already finished.
+    // Shuts down a process after a memory access violation; keeps the record.
+    void shutdownForViolation(ProcessId pid, ProcessTime when, std::uint64_t address);
 
     void setProgress(ProcessId pid, InstructionProgress progress);
     void setExecutionCounters(ProcessId pid, std::uint64_t quantum, std::uint64_t delay);

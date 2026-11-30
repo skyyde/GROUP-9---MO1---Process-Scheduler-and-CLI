@@ -231,7 +231,14 @@ void ProcessRegistry::setVariable(ProcessId pid, std::string name, std::uint64_t
         throw ProcessError("Variable storage requires a name and a uint16 value.");
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    requireActive(pid).variables.insert_or_assign(std::move(name), static_cast<std::uint16_t>(value));
+    auto& process = requireActive(pid);
+    auto slot = process.symbolSlots.find(name);
+    if (slot == process.symbolSlots.end()) {
+        if (process.symbolSlots.size() >= MaxVariables) return; // Symbol table full: declaration ignored.
+        slot = process.symbolSlots.emplace(name, static_cast<std::uint16_t>(process.symbolSlots.size())).first;
+    }
+    process.variables.insert_or_assign(std::move(name), static_cast<std::uint16_t>(value));
+    if (memory_) memory_->writeSymbol(pid, slot->second, static_cast<std::uint16_t>(value));
 }
 
 std::optional<std::uint16_t> ProcessRegistry::variable(ProcessId pid, const std::string& name) const {
@@ -259,11 +266,28 @@ bool ProcessRegistry::complete(ProcessId pid) {
     process.assignedCore.reset();
     process.finishedAt = std::chrono::system_clock::now();
     process.variables.clear();
+    process.symbolSlots.clear();
     process.remainingSleepTicks = 0;
     process.remainingQuantum = 0;
     process.remainingExecutionDelay = 0;
     if (memory_) memory_->freeProcess(pid);
     return true;
+}
+
+void ProcessRegistry::shutdownForViolation(ProcessId pid, ProcessTime when, std::uint64_t address) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& process = require(pid);
+    if (process.state == ProcessState::FINISHED) return;
+    process.state = ProcessState::FINISHED;
+    process.assignedCore.reset();
+    process.memoryAccessViolationAt = when;
+    process.memoryAccessViolationAddress = address;
+    process.variables.clear();
+    process.symbolSlots.clear();
+    process.remainingSleepTicks = 0;
+    process.remainingQuantum = 0;
+    process.remainingExecutionDelay = 0;
+    if (memory_) memory_->freeProcess(pid);
 }
 
 } // namespace csopesy
