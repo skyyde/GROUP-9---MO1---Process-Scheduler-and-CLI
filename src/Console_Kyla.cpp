@@ -26,6 +26,7 @@ constexpr std::array<SimpleCommand, 5> SimpleCommands{{
 bool isOperational(CommandType type) {
     switch (type) {
     case CommandType::ScreenCreate:
+    case CommandType::ScreenCreateCustom:
     case CommandType::ScreenResume:
     case CommandType::ScreenList:
     case CommandType::SchedulerStart:
@@ -42,6 +43,30 @@ bool isValidMemorySize(std::uint64_t size, const Config& config) {
            (size & (size - 1)) == 0 &&
            size >= config.minMemPerProc &&
            size <= config.maxMemPerProc;
+}
+
+bool validCustomInstructions(const std::string& instructions) {
+    if (instructions.empty()) {
+        return false;
+    }
+
+    std::istringstream input(instructions);
+    std::string instruction;
+    std::size_t count = 0;
+
+    while (std::getline(input, instruction, ';')) {
+        if (instruction.find_first_not_of(" \t\r\n") == std::string::npos) {
+            return false;
+        }
+
+        ++count;
+
+        if (count > 50) {
+            return false;
+        }
+    }
+
+    return count >= 1 && count <= 50;
 }
 } // namespace
 
@@ -64,6 +89,58 @@ Command parseCommand(const std::string& line) {
         }
     }
     if (tokens[0] == "screen") {
+        if (tokens.size() >= 2 && tokens[1] == "-c") {
+            std::istringstream customInput(line);
+            std::string screenWord;
+            std::string option;
+            std::string processName;
+            std::string memoryToken;
+
+            customInput >> screenWord >> option >> processName >> memoryToken;
+
+            std::string instructions;
+            std::getline(customInput >> std::ws, instructions);
+
+            if (processName.empty() || memoryToken.empty() ||
+                instructions.size() < 2 ||
+                instructions.front() != '"' ||
+                instructions.back() != '"') {
+                return {
+                    CommandType::Invalid,
+                    {},
+                    "invalid command"
+                };
+            }
+
+            instructions = instructions.substr(
+                1, instructions.size() - 2
+            );
+
+            std::uint64_t memorySize = 0;
+            const auto result = std::from_chars(
+                memoryToken.data(),
+                memoryToken.data() + memoryToken.size(),
+                memorySize
+            );
+
+            if (result.ec != std::errc{} ||
+                result.ptr != memoryToken.data() + memoryToken.size() ||
+                !validCustomInstructions(instructions)) {
+                return {
+                    CommandType::Invalid,
+                    {},
+                    "invalid command"
+                };
+            }
+
+            return {
+                CommandType::ScreenCreateCustom,
+                processName,
+                {},
+                memorySize,
+                instructions
+            };
+        }
         if (tokens.size() == 2 && tokens[1] == "-ls") {
             return {CommandType::ScreenList, {}, {}};
         }
@@ -256,13 +333,17 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
             terminal::notice(output, "Error: Please initialize the emulator first.", "ERROR");
             return true;
         }
-        if (command.type == CommandType::ScreenCreate || command.type == CommandType::ScreenResume) {
+        if (command.type == CommandType::ScreenCreate ||
+            command.type == CommandType::ScreenCreateCustom ||
+            command.type == CommandType::ScreenResume) {
             if (!ProcessRegistry::validName(command.processName)) {
                 terminal::notice(output, "Error: Process name must use 1-64 ASCII letters, digits, '_' or '-'.", "ERROR");
                 return true;
             }
         }
-        if (command.type == CommandType::ScreenCreate && !isValidMemorySize(command.memorySize, *config_)) {
+        if ((command.type == CommandType::ScreenCreate ||
+            command.type == CommandType::ScreenCreateCustom) &&
+            !isValidMemorySize(command.memorySize, *config_)) {
             terminal::notice(output, "invalid memory allocation", "ERROR");
             return true;
         }
@@ -272,6 +353,50 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
             return true;
         }
         switch (command.type) {
+        case CommandType::ScreenCreateCustom: {
+            if (processes_->findByName(command.processName)) {
+                terminal::notice(
+                    output,
+                    "Error: Process name is already registered.",
+                    "ERROR"
+                );
+            } else if (!backend_ || !backendStarted_ ||
+                    runtimeStatus().scheduler == ServiceState::Unavailable) {
+                terminal::notice(
+                    output,
+                    "Unavailable: process creation requires the instruction and CPU scheduler backends.",
+                    "UNAVAILABLE"
+                );
+            } else {
+                const auto pid = backend_->createProcess(
+                    command.processName,
+                    command.memorySize,
+                    command.instructions
+                );
+
+                const auto record = processes_->findByPid(pid);
+
+                if (!record || record->name != command.processName ||
+                    !record->program.handle) {
+                    throw std::logic_error(
+                        "Backend did not register the requested custom process."
+                    );
+                }
+
+                attached_ = pid;
+
+                if (clearScreen_) clearScreen_();
+
+                terminal::notice(
+                    output,
+                    "Created process " + record->name + ".",
+                    "SUCCESS"
+                );
+
+                terminal::process(output, *record);
+            }
+            break;
+        }
         case CommandType::ScreenCreate: {
             if (processes_->findByName(command.processName)) {
                 terminal::notice(output, "Error: Process name is already registered.", "ERROR");

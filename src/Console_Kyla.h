@@ -13,11 +13,12 @@
 #include <string>
 #include <cstdint>
 
+
 namespace csopesy {
 
 enum class CommandType {
-    Empty, Invalid, Initialize, Exit, ScreenCreate, ScreenResume,
-    ScreenList, SchedulerStart, SchedulerStop, ReportUtil
+    Empty, Invalid, Initialize, Exit, ScreenCreate, ScreenCreateCustom,
+    ScreenResume, ScreenList, SchedulerStart, SchedulerStop, ReportUtil
 };
 
 struct Command {
@@ -25,6 +26,7 @@ struct Command {
     std::string processName;
     std::string error;
     std::uint64_t memorySize = 0;
+    std::string instructions;
 };
 
 Command parseCommand(const std::string& line);
@@ -50,6 +52,17 @@ public:
         std::uint64_t memorySize) {
         (void)memorySize;
         return createProcess(name);
+    }
+    virtual ProcessId createProcess(
+        const std::string& name,
+        std::uint64_t memorySize,
+        const std::string& instructions) {
+        (void)name;
+        (void)memorySize;
+        (void)instructions;
+        throw std::logic_error(
+            "Custom instruction creation is not supported by the backend."
+        );
     }
     virtual void startGeneration() = 0;
     virtual void stopGeneration() = 0;
