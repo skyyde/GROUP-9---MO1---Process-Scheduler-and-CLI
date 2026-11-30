@@ -10,9 +10,11 @@
 
 namespace csopesy {
 namespace {
-constexpr std::array<const char*, 7> RequiredKeys{
+constexpr std::array<const char*, 11> RequiredKeys{
     "num-cpu", "scheduler", "quantum-cycles", "batch-process-freq",
-    "min-ins", "max-ins", "delays-per-exec"
+    "min-ins", "max-ins", "delays-per-exec",
+    "max-overall-mem", "mem-per-frame",
+    "min-mem-per-proc", "max-mem-per-proc"
 };
 
 std::uint64_t readNumber(const std::map<std::string, std::string>& values,
@@ -32,6 +34,21 @@ std::uint64_t readNumber(const std::map<std::string, std::string>& values,
     }
     return number;
 }
+
+bool isPowerOfTwo(std::uint64_t value) {
+    return value != 0 && (value & (value - 1)) == 0;
+}
+
+void validateMemorySetting(const std::string& key, std::uint64_t value) {
+    if (value < MinMemorySize || value > MaxMemorySize ||
+        !isPowerOfTwo(value)) {
+        throw ConfigError(
+            "Setting '" + key +
+            "' must be a power of two between 64 and 65536."
+        );
+    }
+}
+
 } // namespace
 
 Config parseConfig(std::istream& input) {
@@ -89,10 +106,34 @@ Config parseConfig(std::istream& input) {
         readNumber(values, "batch-process-freq", 1, MaxConfigCycles),
         readNumber(values, "min-ins", 1, MaxConfigCycles),
         readNumber(values, "max-ins", 1, MaxConfigCycles),
-        readNumber(values, "delays-per-exec", 0, MaxConfigCycles)
+        readNumber(values, "delays-per-exec", 0, MaxConfigCycles),
+        readNumber(values, "max-overall-mem", MinMemorySize, MaxMemorySize),
+        readNumber(values, "mem-per-frame", MinMemorySize, MaxMemorySize),
+        readNumber(values, "min-mem-per-proc", MinMemorySize, MaxMemorySize),
+        readNumber(values, "max-mem-per-proc", MinMemorySize, MaxMemorySize)
     };
     if (config.minIns > config.maxIns) {
         throw ConfigError("Setting 'min-ins' must be less than or equal to 'max-ins'.");
+    }
+    validateMemorySetting("max-overall-mem", config.maxOverallMem);
+    validateMemorySetting("mem-per-frame", config.memPerFrame);
+    validateMemorySetting("min-mem-per-proc", config.minMemPerProc);
+    validateMemorySetting("max-mem-per-proc", config.maxMemPerProc);
+
+    if (config.memPerFrame > config.maxOverallMem) {
+        throw ConfigError("'mem-per-frame' cannot exceed 'max-overall-mem'.");
+    }
+
+    if (config.maxOverallMem % config.memPerFrame != 0) {
+        throw ConfigError("'max-overall-mem' must be divisible by 'mem-per-frame'.");
+    }
+
+    if (config.minMemPerProc > config.maxMemPerProc) {
+        throw ConfigError("'min-mem-per-proc' cannot exceed 'max-mem-per-proc'.");
+    }
+
+    if (config.maxMemPerProc > config.maxOverallMem) {
+        throw ConfigError("'max-mem-per-proc' cannot exceed 'max-overall-mem'.");
     }
     return config;
 }
