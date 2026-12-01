@@ -182,7 +182,7 @@ void testMemoryManager() {
     check(memory.ensureResident(2, {0}) == 1, "fault with full memory evicts a victim");
     auto stats = memory.stats();
     check(stats.pagedOut == 1 && stats.pagedIn == 5, "paged in / paged out are counted");
-    check(readFile(storePath).find("[PID 1 | page 0") != std::string::npos,
+    check((memory.flushBackingStore(), readFile(storePath)).find("[PID 1 | page 0") != std::string::npos,
           "evicted page (FIFO oldest) is written to the backing store file");
     check(memory.read(1, 0x10) == 42, "data in an evicted page survives in the backing store");
     check(memory.ensureResident(1, {0}) == 1 && memory.read(1, 0x10) == 42, "page reloaded with its data");
@@ -193,7 +193,7 @@ void testMemoryManager() {
     memory.freeProcess(1);
     stats = memory.stats();
     check(stats.framesInUse == 1 && stats.processes.size() == 1, "finishing frees the process's frames");
-    check(readFile(storePath).find("[PID 1 ") == std::string::npos, "finishing removes its backing store pages");
+    check((memory.flushBackingStore(), readFile(storePath)).find("[PID 1 ") == std::string::npos, "finishing removes its backing store pages");
 }
 
 void testSymbolTableLimit() {
@@ -253,15 +253,26 @@ void testDemandPagingUnderPressure() {
     check(scheduler.idle(), "all paging processes finish");
     bool correct = true;
     for (const auto pid : pids) {
+        // Keep the returned copy alive: looping over a member of the temporary dangles.
+        const auto record = emu.registry().findByPid(pid);
         std::vector<std::string> logs;
-        for (const auto& log : emu.registry().findByPid(pid)->printLogs) logs.push_back(log.message);
-        correct = correct && logs == std::vector<std::string>{"v11", "v22", "v33", "v44"};
+        for (const auto& log : record->printLogs) logs.push_back(log.message);
+        if (logs != std::vector<std::string>{"v11", "v22", "v33", "v44"}) {
+            correct = false;
+            std::cerr << "  pid " << pid << " executed " << record->progress.executedInstructions
+                      << (record->memoryAccessViolationAt
+                              ? ", violation at " + std::to_string(record->memoryAccessViolationAddress)
+                              : std::string{})
+                      << ", logged:";
+            for (const auto& log : logs) std::cerr << ' ' << log;
+            std::cerr << '\n';
+        }
     }
     check(correct, "every READ after eviction returns the value written before it");
     const auto end = scheduler.memoryReport();
     check(end.pagedOut > 0 && end.pagedIn > end.pagedOut, "memory pressure causes page-outs");
     check(end.usedFrames == 0 && end.processes.empty(), "all memory is released after the processes finish");
-    check(readFile(storePath).find("Pages stored: 0") != std::string::npos, "backing store is empty at the end");
+    check((memory.flushBackingStore(), readFile(storePath)).find("Pages stored: 0") != std::string::npos, "backing store is empty at the end");
 }
 
 // Console-level checks with the real backend running in the background.

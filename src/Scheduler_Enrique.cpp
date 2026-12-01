@@ -184,6 +184,8 @@ void CpuScheduler::tickLocked() {
             ++idleTicks_;
         }
     }
+    // MO2: keep csopesy-backing-store.txt current without rewriting it per eviction.
+    if (memory_) memory_->flushBackingStoreIfDue();
 }
 
 bool CpuScheduler::pagesReadyLocked(ProcessId pid, Task& task) {

@@ -5,6 +5,7 @@
 
 #include "Process_Kyla.h"
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -19,6 +20,7 @@
 namespace csopesy {
 
 inline constexpr const char* DefaultBackingStorePath = "csopesy-backing-store.txt";
+inline constexpr std::chrono::milliseconds BackingStoreSaveInterval{200};
 
 // READ/WRITE outside a process's address space.
 class MemoryAccessViolationError : public std::runtime_error {
@@ -106,6 +108,12 @@ public:
 
     MemoryStats stats() const;
     const std::string& backingStorePath() const noexcept { return backingStorePath_; }
+    // The backing store file is rewritten at most every BackingStoreSaveInterval,
+    // so heavy paging does not slow the CPU ticks. The scheduler calls
+    // flushBackingStoreIfDue() each tick; flushBackingStore() writes immediately.
+    void flushBackingStoreIfDue();
+    void flushBackingStore();
+    ~MemoryManager();
 
 private:
     using PageKey = std::pair<ProcessId, std::uint64_t>; // (pid, virtual page)
@@ -124,13 +132,16 @@ private:
     std::uint64_t pagedIn_ = 0;
     std::uint64_t pagedOut_ = 0;
     std::uint64_t pageFaults_ = 0;
+    bool backingDirty_ = false;
+    std::chrono::steady_clock::time_point lastSave_{};
 
     // Helpers below require the lock.
+    void markBackingDirtyLocked() noexcept;
     std::uint8_t& byteLocked(ProcessId pid, std::uint64_t address);
     std::uint64_t takeFrameLocked(const std::set<std::uint64_t>& keepPages, ProcessId pid);
     void evictLocked(std::uint64_t frame);
     void releaseFrameLocked(std::uint64_t frame);
-    void saveBackingStoreLocked() const noexcept;
+    void saveBackingStoreLocked() noexcept;
 };
 
 } // namespace csopesy

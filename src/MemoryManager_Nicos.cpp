@@ -23,6 +23,25 @@ MemoryManager::MemoryManager(const Config& config, std::string backingStorePath)
     saveBackingStoreLocked(); // The file exists (empty) from initialization on.
 }
 
+MemoryManager::~MemoryManager() { flushBackingStore(); }
+
+void MemoryManager::markBackingDirtyLocked() noexcept {
+    backingDirty_ = true;
+    if (std::chrono::steady_clock::now() - lastSave_ >= BackingStoreSaveInterval) saveBackingStoreLocked();
+}
+
+void MemoryManager::flushBackingStoreIfDue() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (backingDirty_ && std::chrono::steady_clock::now() - lastSave_ >= BackingStoreSaveInterval) {
+        saveBackingStoreLocked();
+    }
+}
+
+void MemoryManager::flushBackingStore() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (backingDirty_) saveBackingStoreLocked();
+}
+
 std::uint64_t MemoryManager::framesInUse() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return static_cast<std::uint64_t>(std::count(frames_.begin(), frames_.end(), true));
@@ -56,7 +75,7 @@ void MemoryManager::freeProcess(ProcessId pid) noexcept {
         else ++it;
     }
     processes_.erase(found);
-    if (backingChanged) saveBackingStoreLocked();
+    if (backingChanged) markBackingDirtyLocked();
 }
 
 bool MemoryManager::isAllocated(ProcessId pid) const {
@@ -129,7 +148,7 @@ std::uint64_t MemoryManager::ensureResident(ProcessId pid, const std::vector<std
     if (faults == 0) {
         for (const auto page : wanted) pinned_.erase({pid, page}); // About to be used.
     }
-    if (backingChanged || pagedOut_ != backingBefore) saveBackingStoreLocked();
+    if (backingChanged || pagedOut_ != backingBefore) markBackingDirtyLocked();
     return faults;
 }
 
@@ -207,7 +226,7 @@ void MemoryManager::write(ProcessId pid, std::uint64_t address, std::uint16_t va
                           found->second.pageTable.at((address + 1) / frameSize_).resident;
     byteLocked(pid, address) = static_cast<std::uint8_t>(value & 0xff);
     byteLocked(pid, address + 1) = static_cast<std::uint8_t>(value >> 8);
-    if (!resident) saveBackingStoreLocked();
+    if (!resident) markBackingDirtyLocked();
 }
 
 void MemoryManager::writeSymbol(ProcessId pid, std::uint64_t slot, std::uint16_t value) {
@@ -219,7 +238,7 @@ void MemoryManager::writeSymbol(ProcessId pid, std::uint64_t slot, std::uint16_t
                           found->second.pageTable.at((address + 1) / frameSize_).resident;
     byteLocked(pid, address) = static_cast<std::uint8_t>(value & 0xff);
     byteLocked(pid, address + 1) = static_cast<std::uint8_t>(value >> 8);
-    if (!resident) saveBackingStoreLocked();
+    if (!resident) markBackingDirtyLocked();
 }
 
 MemoryStats MemoryManager::stats() const {
@@ -245,7 +264,9 @@ MemoryStats MemoryManager::stats() const {
 }
 
 // Human-readable dump of every page currently in the backing store.
-void MemoryManager::saveBackingStoreLocked() const noexcept {
+void MemoryManager::saveBackingStoreLocked() noexcept {
+    backingDirty_ = false;
+    lastSave_ = std::chrono::steady_clock::now();
     if (backingStorePath_.empty()) return;
     try {
         std::ostringstream out;
