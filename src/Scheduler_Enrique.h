@@ -51,7 +51,9 @@ struct CpuCore {
 
 class CpuScheduler {
 public:
-    CpuScheduler(const Config& config, ProcessRegistry& registry);
+    // MO2: with a memory manager, instructions run only after demand paging
+    // makes their pages resident, and READ/WRITE use emulated memory.
+    CpuScheduler(const Config& config, ProcessRegistry& registry, MemoryManager* memory = nullptr);
     ~CpuScheduler();
     CpuScheduler(const CpuScheduler&) = delete;
     CpuScheduler& operator=(const CpuScheduler&) = delete;
@@ -71,6 +73,11 @@ public:
     std::vector<ProcessId> sleeping() const;
     bool idle() const;
     std::string lastError() const;
+    // MO2: per-core tick counters. Busy-wait and page-fault cycles count as active.
+    std::uint64_t idleCpuTicks() const;
+    std::uint64_t activeCpuTicks() const;
+    // MO2: process-smi / vmstat data captured between two ticks.
+    MemoryReport memoryReport() const;
 
     void setTickObserver(std::function<void(std::uint64_t)> observer);
 
@@ -86,8 +93,11 @@ private:
 
     const Config config_;
     ProcessRegistry& registry_;
+    MemoryManager* memory_ = nullptr; // Not owned.
 
     mutable std::mutex mutex_;
+    std::uint64_t idleTicks_ = 0;
+    std::uint64_t activeTicks_ = 0;
     std::vector<CpuCore> cores_;
     std::deque<ProcessId> ready_;
     std::set<ProcessId> queued_;
@@ -108,6 +118,9 @@ private:
     void runCycleLocked(CpuCore& core);
     void finishLocked(ProcessId pid);
     void storeCountersLocked(ProcessId pid, const Task& task);
+    // True when the next instruction's pages are resident; false when this
+    // cycle was spent handling page faults (the instruction retries next cycle).
+    bool pagesReadyLocked(ProcessId pid, Task& task);
     void threadMain(std::chrono::milliseconds interval);
 };
 
@@ -128,12 +141,19 @@ public:
     RuntimeStatus status() const override;
     ProcessId createProcess(const std::string& name) override;
     ProcessId createProcess(const std::string& name, std::uint64_t memorySize) override;
+    ProcessId createProcess(const std::string& name, std::uint64_t memorySize,
+                            const std::string& instructions) override;
     void startGeneration() override;
     void stopGeneration() override;
+    std::optional<MemoryReport> memoryReport() const override;
 
     CpuScheduler* scheduler() noexcept { return scheduler_.get(); }
     MemoryManager* memory() noexcept { return memory_.get(); }
-    std::shared_ptr<const InstructionProgram> programFor(const std::string& name);
+    // Generated programs keep READ/WRITE inside [0, memorySize).
+    std::shared_ptr<const InstructionProgram> programFor(const std::string& name,
+                                                         std::uint64_t memorySize = 0);
+    // Tests point the backing store file at a temporary folder.
+    void setBackingStorePath(std::string path) { backingStorePath_ = std::move(path); }
 
 private:
     ProgramSourceOptions options_;
@@ -145,6 +165,10 @@ private:
     std::unique_ptr<MemoryManager> memory_;
     std::mutex createMutex_;
     std::mt19937_64 rng_;
+    std::string backingStorePath_ = "csopesy-backing-store.txt";
+
+    ProcessId admitNew(const std::string& name, std::shared_ptr<const InstructionProgram> program,
+                       std::uint64_t memorySize);
 
     std::uint64_t rollMemorySize();
 };

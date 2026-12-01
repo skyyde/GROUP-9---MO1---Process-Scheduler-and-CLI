@@ -7,6 +7,7 @@
 #include <iostream>
 #include <set>
 #include <sstream>
+#include <utility>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -252,6 +253,10 @@ void configuration(std::ostream& out, const Config& config) {
     box.field("Minimum Ins.", std::to_string(config.minIns));
     box.field("Maximum Ins.", std::to_string(config.maxIns));
     box.field("Execution Delay", std::to_string(config.delaysPerExec));
+    box.field("Max Overall Memory", std::to_string(config.maxOverallMem) + " B");
+    box.field("Memory per Frame", std::to_string(config.memPerFrame) + " B");
+    box.field("Process Memory", std::to_string(config.minMemPerProc) + " - " +
+                                std::to_string(config.maxMemPerProc) + " B");
     box.border();
 }
 void commands(std::ostream& out) {
@@ -262,7 +267,8 @@ void commands(std::ostream& out) {
     box.command("exit", "Exit emulator");
     box.border();
     box.row("PROCESS SCREENS");
-    box.command("screen -s <name>", "Create and open a process");
+    box.command("screen -s <name> <mem>", "Create and open a process (64-65536 B, power of 2)");
+    box.command("screen -c <name> <mem> \"<ins>\"", "Create a process from 1-50 ';' instructions");
     box.command("screen -r <name>", "Open an unfinished process");
     box.command("screen -ls", "View CPU usage and processes");
     box.border();
@@ -281,7 +287,25 @@ void notice(std::ostream& out, const std::string& message, const std::string& ki
     box.border();
 }
 void notice(std::ostream& out, const std::string& message) { notice(out, message, "INFO"); }
-void process(std::ostream& out, const Process& record) {
+std::string hexAddress(std::uint64_t address) {
+    std::ostringstream text;
+    text << "0x" << std::hex << std::uppercase << address;
+    return text.str();
+}
+std::string clockTime(ProcessTime point) {
+    const auto raw = std::chrono::system_clock::to_time_t(point);
+    std::tm local{};
+#ifdef _WIN32
+    if (localtime_s(&local, &raw) != 0) return "unavailable";
+#else
+    if (!localtime_r(&raw, &local)) return "unavailable";
+#endif
+    std::ostringstream text;
+    text << std::put_time(&local, "%H:%M:%S");
+    return text.str();
+}
+void process(std::ostream& out, const Process& record) { process(out, record, nullptr); }
+void process(std::ostream& out, const Process& record, const ProcessMemoryUsage* memory) {
     Box box(out);
     box.section("PROCESS MONITOR");
     box.field("Process Name", record.name);
@@ -300,7 +324,30 @@ void process(std::ostream& out, const Process& record) {
     if (!record.program.handle) box.field("Instruction Program", "Not attached");
     if (record.state == ProcessState::SLEEPING)
         box.field("Sleep Ticks Remaining", std::to_string(record.remainingSleepTicks));
-    if (record.state == ProcessState::FINISHED) box.row("Finished!");
+    if (record.memoryAccessViolationAt) {
+        box.row("Shut down: memory access violation at " + clockTime(*record.memoryAccessViolationAt) +
+                ". " + hexAddress(record.memoryAccessViolationAddress) + " invalid.");
+    } else if (record.state == ProcessState::FINISHED) {
+        box.row("Finished!");
+    }
+    if (record.memorySize > 0) {
+        box.section("MEMORY");
+        box.field("Memory Size", std::to_string(record.memorySize) + " B");
+        if (memory) {
+            box.field("Pages", std::to_string(memory->pageCount) + " x " +
+                               std::to_string(memory->frameSize) + " B");
+            box.field("Resident Pages", std::to_string(memory->residentPages) + " / " +
+                                        std::to_string(memory->pageCount) + " (" +
+                                        std::to_string(memory->residentBytes()) + " B in RAM)");
+        } else if (record.state == ProcessState::FINISHED) {
+            box.field("Resident Pages", "0 (memory released)");
+        } else {
+            box.field("Resident Pages", "0 (allocated on first CPU dispatch)");
+        }
+        box.field("Variables", std::to_string(record.variables.size()) + " / " +
+                               std::to_string(MaxVariables) + " (symbol table " +
+                               std::to_string(SymbolTableSize) + " B)");
+    }
     box.section("PRINT LOGS");
     constexpr std::size_t VisibleLogs = 20;
     const auto begin = record.printLogs.size() > VisibleLogs ? record.printLogs.size() - VisibleLogs : 0;
@@ -356,6 +403,78 @@ void utilizationDashboard(std::ostream& out, const UtilizationSnapshot& snapshot
         }
         if (count) { box.border(); box.row("Total: " + std::to_string(count)); }
         else box.row(finished ? "No finished processes." : "No unfinished processes.");
+    }
+    box.border();
+}
+
+namespace {
+std::string percentText(std::uint64_t part, std::uint64_t whole) {
+    return std::to_string(whole ? part * 100 / whole : 0) + "%";
+}
+std::string bytesText(std::uint64_t bytes) { return std::to_string(bytes) + " B"; }
+} // namespace
+
+// nvidia-smi style summary: CPU and memory utilization, then every process
+// holding an address space with the memory it occupies.
+void processSmi(std::ostream& out, const MemoryReport& report) {
+    Box box(out);
+    box.section("PROCESS-SMI V01.00   Driver Version: 01.00");
+    box.field("CPU-Util", percentText(report.busyCores, report.totalCores) + " (" +
+                          std::to_string(report.busyCores) + " / " + std::to_string(report.totalCores) +
+                          " cores)");
+    box.field("Memory Usage", bytesText(report.usedMemory()) + " / " + bytesText(report.totalMemory));
+    box.field("Memory Util", percentText(report.usedMemory(), report.totalMemory));
+    box.field("Frames Used", std::to_string(report.usedFrames) + " / " + std::to_string(report.totalFrames) +
+                             " (" + bytesText(report.frameSize) + " each)");
+    box.section("Running processes and memory usage:");
+    if (report.processes.empty()) {
+        box.row("No process currently holds memory.");
+        box.border();
+        return;
+    }
+    const bool table = box.contentWidth() >= 66;
+    const std::vector<std::size_t> widths{table ? box.contentWidth() - 9 - 6 - 8 - 26 : 1, 6, 8, 26};
+    if (table) {
+        box.tableRow({"Process", "PID", "State", "Memory (in RAM / allocated)"}, widths);
+        box.border();
+    }
+    for (const auto& line : report.processes) {
+        const auto memory = bytesText(line.residentBytes()) + " / " + bytesText(line.memorySize);
+        if (table) {
+            box.tableRow({line.name, std::to_string(line.pid), stateText(line.state), memory}, widths);
+        } else {
+            box.field(line.name, memory);
+        }
+    }
+    box.border();
+    box.row("Total: " + std::to_string(report.processes.size()));
+    box.border();
+}
+
+// vmstat -s style: right-aligned value, unit, then label.
+void vmstat(std::ostream& out, const MemoryReport& report) {
+    const std::vector<std::pair<std::string, std::pair<std::uint64_t, const char*>>> lines{
+        {"total memory", {report.totalMemory, "B"}},
+        {"used memory", {report.usedMemory(), "B"}},
+        {"free memory", {report.freeMemory(), "B"}},
+        {"page size", {report.frameSize, "B"}},
+        {"total frames", {report.totalFrames, " "}},
+        {"used frames", {report.usedFrames, " "}},
+        {"active processes", {report.activeProcesses, " "}},
+        {"inactive processes", {report.inactiveProcesses, " "}},
+        {"idle cpu ticks", {report.idleTicks, " "}},
+        {"active cpu ticks", {report.activeTicks, " "}},
+        {"total cpu ticks", {report.totalTicks, " "}},
+        {"num paged in", {report.pagedIn, " "}},
+        {"num paged out", {report.pagedOut, " "}},
+    };
+    std::size_t digits = 1;
+    for (const auto& line : lines) digits = std::max(digits, std::to_string(line.second.first).size());
+    Box box(out);
+    box.section("VMSTAT");
+    for (const auto& line : lines) {
+        const auto value = std::to_string(line.second.first);
+        box.row(std::string(digits - value.size() + 2, ' ') + value + ' ' + line.second.second + ' ' + line.first);
     }
     box.border();
 }

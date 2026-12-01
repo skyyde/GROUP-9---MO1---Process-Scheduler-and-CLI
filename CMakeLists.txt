@@ -1,9 +1,15 @@
 cmake_minimum_required(VERSION 3.16)
 project(CSOPESY_MO1 LANGUAGES CXX)
 
+# Pin C++17: newer compilers default to C++20, where the u8"" banner strings
+# become char8_t and no longer compile.
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 # Build Kyla's Phase 1 and 2 modules. Add the other modules as they are completed.
 find_package(Threads REQUIRED)
-add_library(phase2_Kyla src/Process_Kyla.cpp)
+# Process_Kyla.cpp calls the MO2 memory manager, so both live in one library.
+add_library(phase2_Kyla src/Process_Kyla.cpp src/MemoryManager_Nicos.cpp)
 target_include_directories(phase2_Kyla PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(phase2_Kyla PUBLIC cxx_std_17)
 set_target_properties(phase2_Kyla PROPERTIES CXX_EXTENSIONS OFF)
@@ -45,7 +51,12 @@ add_executable(phase8_ced_tests src/tests/Phase8_CedTests.cpp)
 target_link_libraries(phase8_ced_tests PRIVATE phase4_Enrique)
 add_test(NAME phase8_ced_tests COMMAND phase8_ced_tests)
 
-foreach(target phase1_Kyla phase2_Kyla phase3_Enrique phase4_Enrique csopesy phase34_tests)
+# MO2: demand paging, backing store, READ/WRITE, access violations, process-smi, vmstat.
+add_executable(mo2_kyla_tests src/tests/MO2_KylaTests.cpp)
+target_link_libraries(mo2_kyla_tests PRIVATE phase4_Enrique)
+add_test(NAME mo2_kyla_tests COMMAND mo2_kyla_tests)
+
+foreach(target phase1_Kyla phase2_Kyla phase3_Enrique phase4_Enrique csopesy phase34_tests mo2_kyla_tests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)

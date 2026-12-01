@@ -123,6 +123,16 @@ Command parseCommand(const std::string& line) {
             instructions = instructions.substr(
                 1, instructions.size() - 2
             );
+            // The spec's sample escapes inner quotes: PRINT(\"Result: \" + varC).
+            std::string unescaped;
+            for (std::size_t i = 0; i < instructions.size(); ++i) {
+                if (instructions[i] == '\\' && i + 1 < instructions.size() &&
+                    (instructions[i + 1] == '"' || instructions[i + 1] == '\\')) {
+                    ++i;
+                }
+                unescaped += instructions[i];
+            }
+            instructions = std::move(unescaped);
 
             std::uint64_t memorySize = 0;
             const auto result = std::from_chars(
@@ -229,12 +239,27 @@ void Console::renderStatus(std::ostream& output) const {
                      processes_ != nullptr, state);
 }
 
+std::optional<MemoryReport> Console::memoryReport() const {
+    return backend_ && backendStarted_ ? backend_->memoryReport() : std::nullopt;
+}
+
+void Console::showProcess(std::ostream& output, const Process& record) const {
+    const auto report = memoryReport();
+    const ProcessMemoryUsage* usage = nullptr;
+    if (report) {
+        for (const auto& line : report->processes) {
+            if (line.pid == record.pid) usage = &line;
+        }
+    }
+    terminal::process(output, record, usage);
+}
+
 bool Console::attachProcess(ProcessId pid, std::ostream& output) {
     const auto record = processRegistry().findByPid(pid);
     if (!record || record->state == ProcessState::FINISHED) return false;
     attached_ = pid;
     if (clearScreen_) clearScreen_();
-    terminal::process(output, *record);
+    showProcess(output, *record);
     return true;
 }
 
@@ -287,7 +312,7 @@ bool Console::executeAttached(const std::string& line, std::ostream& output) {
     } else {
         // Lookup by PID includes completed records until the user detaches.
         const auto record = processRegistry().findByPid(*attached_);
-        if (record) terminal::process(output, *record);
+        if (record) showProcess(output, *record);
         else {
             attached_.reset();
             terminal::notice(output, "Error: Attached process is no longer available.", "ERROR");
@@ -362,20 +387,18 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
         }
         switch (command.type) {
         case CommandType::ProcessSmi:
-            terminal::notice(
-                output,
-                "process-smi recognized. Memory report is awaiting Memory Visualization integration.",
-                "INFO"
-            );
+        case CommandType::Vmstat: {
+            const auto report = memoryReport();
+            if (!report) {
+                terminal::notice(output, "Unavailable: memory statistics require the scheduler backend.",
+                                 "UNAVAILABLE");
+            } else if (command.type == CommandType::ProcessSmi) {
+                terminal::processSmi(output, *report);
+            } else {
+                terminal::vmstat(output, *report);
+            }
             break;
-
-        case CommandType::Vmstat:
-            terminal::notice(
-                output,
-                "vmstat recognized. Paging statistics are awaiting Memory Manager integration.",
-                "INFO"
-            );
-            break;
+        }
         case CommandType::ScreenCreateCustom: {
             if (processes_->findByName(command.processName)) {
                 terminal::notice(
@@ -416,7 +439,7 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
                     "SUCCESS"
                 );
 
-                terminal::process(output, *record);
+                showProcess(output, *record);
             }
             break;
         }
@@ -439,7 +462,7 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
                 attached_ = pid;
                 if (clearScreen_) clearScreen_();
                 terminal::notice(output, "Created process " + record->name + ".", "SUCCESS");
-                terminal::process(output, *record);
+                showProcess(output, *record);
             }
             break;
         }
@@ -454,32 +477,22 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
                 );
             }
             else if (record->memoryAccessViolationAt.has_value()) {
-                const auto time = std::chrono::system_clock::to_time_t(
-                    *record->memoryAccessViolationAt
-                );
-
-                std::tm localTime{};
-        #ifdef _WIN32
-                localtime_s(&localTime, &time);
-        #else
-                localtime_r(&time, &localTime);
-        #endif
-
-                std::ostringstream timestamp;
-                timestamp << std::put_time(&localTime, "%Y-%m-%d %H:%M:%S");
-
+                // Exact MO2 spec wording.
                 terminal::notice(
                     output,
-                    "Process shut down due to memory access violation error that occurred at " +
-                        timestamp.str(),
+                    "Process " + record->name +
+                        " shut down due to memory access violation error that occurred at " +
+                        terminal::clockTime(*record->memoryAccessViolationAt) + ". " +
+                        terminal::hexAddress(record->memoryAccessViolationAddress) + " invalid.",
                     "ERROR"
                 );
             }
             else if (record->state == ProcessState::FINISHED) {
+                // Spec: a finished process is reported the same as a missing one.
                 terminal::notice(
                     output,
-                    "Process " + command.processName + " has already finished.",
-                    "INFO"
+                    "Process " + command.processName + " not found.",
+                    "ERROR"
                 );
             }
             else {

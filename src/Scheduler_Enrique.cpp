@@ -23,8 +23,8 @@
 
 namespace csopesy {
 
-CpuScheduler::CpuScheduler(const Config& config, ProcessRegistry& registry)
-    : config_(config), registry_(registry) {
+CpuScheduler::CpuScheduler(const Config& config, ProcessRegistry& registry, MemoryManager* memory)
+    : config_(config), registry_(registry), memory_(memory) {
     cores_.reserve(config_.numCpu);
     for (std::uint64_t id = 0; id < config_.numCpu; ++id) cores_.push_back(CpuCore{id, std::nullopt});
 }
@@ -94,6 +94,8 @@ void CpuScheduler::admit(ProcessId pid) {
     task.state.progress = record->progress;
     task.state.variables = record->variables;
     task.delayLeft = record->remainingExecutionDelay;
+    task.state.memory = memory_; // MO2: READ/WRITE target this process's address space.
+    task.state.pid = pid;
     normalizePosition(*task.program, task.state.progress);
     registry_.setProgress(pid, task.state.progress);
 
@@ -172,10 +174,43 @@ void CpuScheduler::tickLocked() {
         storeCountersLocked(pid, task);
     }
 
-    // 3. Run one cycle on every busy core.
+    // 3. Run one cycle on every busy core. A core holding a process counts as
+    // active even while busy-waiting or handling a page fault.
     for (auto& core : cores_) {
-        if (core.occupied()) runCycleLocked(core);
+        if (core.occupied()) {
+            ++activeTicks_;
+            runCycleLocked(core);
+        } else {
+            ++idleTicks_;
+        }
     }
+}
+
+bool CpuScheduler::pagesReadyLocked(ProcessId pid, Task& task) {
+    if (!memory_ || !memory_->isAllocated(pid)) return true;
+    normalizePosition(*task.program, task.state.progress);
+    if (isFinished(*task.program, task.state.progress)) return true;
+    const auto& ins = task.program->slot(task.state.progress.currentInstruction).instruction;
+
+    // Variables live in the symbol table, so any instruction that reads or
+    // writes one needs that page; READ/WRITE also need the addressed page(s).
+    bool usesVariables = false;
+    switch (ins.opcode) {
+    case Opcode::Print: usesVariables = ins.printVariable.has_value(); break;
+    case Opcode::Declare:
+    case Opcode::Add:
+    case Opcode::Subtract:
+    case Opcode::Read: usesVariables = true; break;
+    case Opcode::Write: usesVariables = ins.first.isVariable(); break;
+    default: break;
+    }
+    std::vector<std::uint64_t> pages;
+    if (usesVariables) pages = memory_->symbolTablePages(pid);
+    if (ins.opcode == Opcode::Read || ins.opcode == Opcode::Write) {
+        // Out-of-range pages are ignored here; executeNext reports the violation.
+        for (const auto page : memory_->pagesFor(ins.address)) pages.push_back(page);
+    }
+    return pages.empty() || memory_->ensureResident(pid, pages) == 0;
 }
 
 void CpuScheduler::runCycleLocked(CpuCore& core) {
@@ -185,9 +220,19 @@ void CpuScheduler::runCycleLocked(CpuCore& core) {
     if (task.delayLeft > 0) {
         // Busy wait: keeps the core, no instruction runs.
         --task.delayLeft;
+    } else if (!pagesReadyLocked(pid, task)) {
+        // Page fault: this cycle brought the page(s) in; the same instruction
+        // is retried next cycle, repeating until its pages are resident.
     } else {
-        const auto result = executeNext(*task.program, task.state, task.name, core.id,
-                                        std::chrono::system_clock::now());
+        const auto now = std::chrono::system_clock::now();
+        const auto result = executeNext(*task.program, task.state, task.name, core.id, now);
+        if (result.accessViolation) {
+            // Shut the process down, free its core and memory, keep the record for screen -r.
+            core.process.reset();
+            registry_.shutdownForViolation(pid, now, result.violationAddress);
+            tasks_.erase(pid);
+            return;
+        }
         for (const auto& write : result.writes) registry_.setVariable(pid, write.first, write.second);
         if (result.log) registry_.appendLog(pid, *result.log);
         registry_.setProgress(pid, task.state.progress);
@@ -254,6 +299,61 @@ std::string CpuScheduler::lastError() const {
     return lastError_;
 }
 
+std::uint64_t CpuScheduler::idleCpuTicks() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return idleTicks_;
+}
+
+std::uint64_t CpuScheduler::activeCpuTicks() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return activeTicks_;
+}
+
+// Lock order matches the tick path: scheduler -> registry -> memory.
+MemoryReport CpuScheduler::memoryReport() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    MemoryReport report;
+    report.totalCores = cores_.size();
+    for (const auto& core : cores_) report.busyCores += core.occupied() ? 1 : 0;
+    report.idleTicks = idleTicks_;
+    report.activeTicks = activeTicks_;
+    report.totalTicks = idleTicks_ + activeTicks_;
+
+    const auto records = registry_.allSnapshots();
+    std::map<ProcessId, const Process*> unfinished;
+    for (const auto& record : records) {
+        if (record.state == ProcessState::FINISHED) continue;
+        if (record.state == ProcessState::RUNNING) ++report.activeProcesses;
+        else ++report.inactiveProcesses;
+        unfinished.emplace(record.pid, &record);
+    }
+
+    report.totalMemory = config_.maxOverallMem;
+    report.frameSize = config_.memPerFrame;
+    report.totalFrames = config_.memPerFrame ? config_.maxOverallMem / config_.memPerFrame : 0;
+    if (!memory_) return report;
+    const auto stats = memory_->stats();
+    report.frameSize = stats.frameSize;
+    report.totalFrames = stats.frameCount;
+    report.usedFrames = stats.framesInUse;
+    report.pagedIn = stats.pagedIn;
+    report.pagedOut = stats.pagedOut;
+    for (const auto& line : stats.processes) {
+        const auto found = unfinished.find(line.pid);
+        if (found == unfinished.end()) continue;
+        ProcessMemoryUsage usage;
+        usage.pid = line.pid;
+        usage.name = found->second->name;
+        usage.state = found->second->state;
+        usage.memorySize = line.size;
+        usage.pageCount = line.pageCount;
+        usage.residentPages = line.residentPages;
+        usage.frameSize = stats.frameSize;
+        report.processes.push_back(std::move(usage));
+    }
+    return report;
+}
+
 void CpuScheduler::setTickObserver(std::function<void(std::uint64_t)> observer) {
     std::lock_guard<std::mutex> lock(mutex_);
     observer_ = std::move(observer);
@@ -269,9 +369,9 @@ void SchedulerBackend::initialize(const Config& config, ProcessRegistry& registr
     if (scheduler_) throw std::logic_error("Scheduler backend is already initialized.");
     config_ = config;
     registry_ = &registry;
-    memory_ = std::make_unique<MemoryManager>(config);
+    memory_ = std::make_unique<MemoryManager>(config, backingStorePath_);
     registry.setMemoryManager(memory_.get());
-    scheduler_ = std::make_unique<CpuScheduler>(config, registry);
+    scheduler_ = std::make_unique<CpuScheduler>(config, registry, memory_.get());
     generator_ = std::make_unique<AutoGenerator>(config.batchProcessFreq, registry,
                                                  [this](const std::string& name) { createProcess(name); });
     scheduler_->setTickObserver([this](std::uint64_t tick) { generator_->onTick(tick); });
@@ -290,25 +390,49 @@ RuntimeStatus SchedulerBackend::status() const {
     return result;
 }
 
-std::shared_ptr<const InstructionProgram> SchedulerBackend::programFor(const std::string& name) {
+std::shared_ptr<const InstructionProgram> SchedulerBackend::programFor(const std::string& name,
+                                                                     std::uint64_t memorySize) {
     if (!options_.programDirectory.empty()) {
         const auto path = options_.programDirectory + "/" + name + ".txt";
         if (std::ifstream(path).good()) return loadProgramFile(path);
     }
-    return generateProgram(config_->minIns, config_->maxIns, rng_, options_.mode);
+    // MO2: READ/WRITE addresses stay in [0, memorySize - 2] so generated processes stay alive.
+    return generateProgram(config_->minIns, config_->maxIns, rng_, options_.mode,
+                           memorySize >= 2 ? memorySize - 2 : 0);
+}
+
+ProcessId SchedulerBackend::admitNew(const std::string& name,
+                                     std::shared_ptr<const InstructionProgram> program,
+                                     std::uint64_t memorySize) {
+    const auto pid = registry_->createProcess(name, program->processProgram(program), memorySize);
+    scheduler_->admit(pid);
+    return pid;
 }
 
 ProcessId SchedulerBackend::createProcess(const std::string& name) {
-    return createProcess(name, rollMemorySize());
+    std::lock_guard<std::mutex> lock(createMutex_);
+    if (!scheduler_ || !registry_) throw std::logic_error("Initialize the scheduler before creating processes.");
+    const auto memorySize = rollMemorySize();
+    return admitNew(name, programFor(name, memorySize), memorySize);
 }
 
 ProcessId SchedulerBackend::createProcess(const std::string& name, std::uint64_t memorySize) {
     std::lock_guard<std::mutex> lock(createMutex_);
     if (!scheduler_ || !registry_) throw std::logic_error("Initialize the scheduler before creating processes.");
-    const auto program = programFor(name);
-    const auto pid = registry_->createProcess(name, program->processProgram(program), memorySize);
-    scheduler_->admit(pid);
-    return pid;
+    return admitNew(name, programFor(name, memorySize), memorySize);
+}
+
+// MO2 screen -c: the user's 1-50 instructions replace the generated program.
+ProcessId SchedulerBackend::createProcess(const std::string& name, std::uint64_t memorySize,
+                                          const std::string& instructions) {
+    std::lock_guard<std::mutex> lock(createMutex_);
+    if (!scheduler_ || !registry_) throw std::logic_error("Initialize the scheduler before creating processes.");
+    return admitNew(name, compileCustomProgram(instructions), memorySize);
+}
+
+std::optional<MemoryReport> SchedulerBackend::memoryReport() const {
+    if (!scheduler_) return std::nullopt;
+    return scheduler_->memoryReport();
 }
 
 // scheduler-start processes roll a power-of-2 size within the configured range.

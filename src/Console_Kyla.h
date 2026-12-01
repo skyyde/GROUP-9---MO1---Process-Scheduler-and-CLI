@@ -68,6 +68,9 @@ public:
     }
     virtual void startGeneration() = 0;
     virtual void stopGeneration() = 0;
+    // MO2: memory / CPU-tick data for process-smi and vmstat; empty when the
+    // backend has no memory manager.
+    virtual std::optional<MemoryReport> memoryReport() const { return std::nullopt; }
 };
 
 // Later modules can register handlers for their commands.
@@ -116,6 +119,10 @@ private:
     bool executeAttached(const std::string& line, std::ostream& output);
     void renderStatus(std::ostream& output) const;
     void shutdown() noexcept;
+    // MO2: empty before initialization or without a memory-aware backend.
+    std::optional<MemoryReport> memoryReport() const;
+    // Process screen with its memory size and resident pages when known.
+    void showProcess(std::ostream& output, const Process& record) const;
 };
 
 } // namespace csopesy

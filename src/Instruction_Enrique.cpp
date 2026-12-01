@@ -453,8 +453,10 @@ Instruction randomLeaf(std::mt19937_64& rng, std::uint64_t maxMemoryAddress) {
     }
     if (roll <= 45) return Instruction::declare(pickVariable(rng), static_cast<long long>(between(rng, 0, 1000)));
     if (roll <= 70) return Instruction::add(pickVariable(rng), pickOperand(rng), pickOperand(rng));
+    // MO2: 10% READ/WRITE when the process has memory; SLEEP stays at 5% so
+    // scheduler-start processes still sleep (MO1 behavior).
+    if (maxMemoryAddress >= 2 && roll > 85 && roll <= 95) return randomMemoryAccess(rng, maxMemoryAddress);
     if (roll <= 95) return Instruction::subtract(pickVariable(rng), pickOperand(rng), pickOperand(rng));
-    if (maxMemoryAddress >= 2) return randomMemoryAccess(rng, maxMemoryAddress);
     const auto ticks = between(rng, 0, 9) == 0 ? between(rng, 0, 255) : between(rng, 1, 10);
     return Instruction::sleep(static_cast<std::uint8_t>(ticks));
 }

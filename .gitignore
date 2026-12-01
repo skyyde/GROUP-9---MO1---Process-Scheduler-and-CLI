@@ -12,3 +12,4 @@
 *.tlog
 *.user
 /csopesy-log.txt
+/csopesy-backing-store.txt
