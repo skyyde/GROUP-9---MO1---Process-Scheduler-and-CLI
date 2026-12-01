@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -11,6 +12,17 @@
 #include <sstream>
 
 namespace csopesy {
+namespace {
+constexpr std::uint64_t HeaderLines = 5;
+constexpr std::size_t LineWidth = 64;
+
+int hexDigit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+} 
 
 MemoryManager::MemoryManager(const Config& config, std::string backingStorePath)
     : frameSize_(config.memPerFrame),
@@ -20,26 +32,20 @@ MemoryManager::MemoryManager(const Config& config, std::string backingStorePath)
       ram_(static_cast<std::size_t>(config.maxOverallMem / config.memPerFrame * config.memPerFrame), 0),
       frameOwner_(config.maxOverallMem / config.memPerFrame) {
     std::lock_guard<std::mutex> lock(mutex_);
-    saveBackingStoreLocked(); // The file exists (empty) from initialization on.
+    const auto path = backingStorePath_.empty() ? std::string(DefaultBackingStorePath) : backingStorePath_;
+    store_.open(path, std::ios::in | std::ios::out | std::ios::trunc | std::ios::binary);
+    if (!store_.is_open()) throw std::runtime_error("Cannot open backing store '" + path + "'.");
+    writeHeaderLocked();
+    store_.flush();
 }
 
 MemoryManager::~MemoryManager() { flushBackingStore(); }
 
-void MemoryManager::markBackingDirtyLocked() noexcept {
-    backingDirty_ = true;
-    if (std::chrono::steady_clock::now() - lastSave_ >= BackingStoreSaveInterval) saveBackingStoreLocked();
-}
-
-void MemoryManager::flushBackingStoreIfDue() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (backingDirty_ && std::chrono::steady_clock::now() - lastSave_ >= BackingStoreSaveInterval) {
-        saveBackingStoreLocked();
-    }
-}
+void MemoryManager::flushBackingStoreIfDue() { flushBackingStore(); }
 
 void MemoryManager::flushBackingStore() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (backingDirty_) saveBackingStoreLocked();
+    if (store_.is_open()) store_.flush();
 }
 
 std::uint64_t MemoryManager::framesInUse() const {
@@ -69,13 +75,14 @@ void MemoryManager::freeProcess(ProcessId pid) noexcept {
         if (entry.resident && entry.frame < frames_.size()) releaseFrameLocked(entry.frame);
         pinned_.erase({pid, page});
     }
-    bool backingChanged = false;
-    for (auto it = backingStore_.begin(); it != backingStore_.end();) {
-        if (it->first.first == pid) { it = backingStore_.erase(it); backingChanged = true; }
-        else ++it;
+    std::vector<PageKey> stored;
+    for (const auto& entry : storeSlots_) {
+        if (entry.first.first == pid) stored.push_back(entry.first);
+    }
+    for (const auto& key : stored) {
+        try { dropPageLocked(key); } catch (...) { storeSlots_.erase(key); }
     }
     processes_.erase(found);
-    if (backingChanged) markBackingDirtyLocked();
 }
 
 bool MemoryManager::isAllocated(ProcessId pid) const {
@@ -121,8 +128,6 @@ std::uint64_t MemoryManager::ensureResident(ProcessId pid, const std::vector<std
     while (wanted.size() > frameCount_) wanted.erase(std::prev(wanted.end()));
 
     std::uint64_t faults = 0;
-    const auto backingBefore = pagedOut_;
-    bool backingChanged = false;
     for (const auto page : wanted) {
         if (table[page].resident) continue;
         ++faults;
@@ -130,14 +135,10 @@ std::uint64_t MemoryManager::ensureResident(ProcessId pid, const std::vector<std
         const auto frame = takeFrameLocked(wanted, pid);
         const PageKey key{pid, page};
         auto* destination = ram_.data() + frame * frameSize_;
-        const auto stored = backingStore_.find(key);
-        if (stored != backingStore_.end()) {
-            std::copy(stored->second.begin(), stored->second.end(), destination);
-            backingStore_.erase(stored);
-            backingChanged = true;
-        } else {
-            std::fill(destination, destination + frameSize_, std::uint8_t{0});
-        }
+                // Evicted before: read it back from the file. Never used: zeros.
+        if (loadPageLocked(key, destination)) dropPageLocked(key);
+        else std::fill(destination, destination + frameSize_, std::uint8_t{0});
+        
         frames_[frame] = true;
         frameOwner_[frame] = key;
         fifo_.push_back(frame);
@@ -148,7 +149,6 @@ std::uint64_t MemoryManager::ensureResident(ProcessId pid, const std::vector<std
     if (faults == 0) {
         for (const auto page : wanted) pinned_.erase({pid, page}); // About to be used.
     }
-    if (backingChanged || pagedOut_ != backingBefore) markBackingDirtyLocked();
     return faults;
 }
 
@@ -173,7 +173,7 @@ std::uint64_t MemoryManager::takeFrameLocked(const std::set<std::uint64_t>& keep
 void MemoryManager::evictLocked(std::uint64_t frame) {
     const auto key = frameOwner_[frame];
     const auto* source = ram_.data() + frame * frameSize_;
-    backingStore_[key].assign(source, source + frameSize_);
+    storePageLocked(key, source);
     ++pagedOut_;
     const auto process = processes_.find(key.first);
     if (process != processes_.end() && key.second < process->second.pageTable.size()) {
@@ -189,15 +189,26 @@ void MemoryManager::releaseFrameLocked(std::uint64_t frame) {
     if (position != fifo_.end()) fifo_.erase(position);
 }
 
-std::uint8_t& MemoryManager::byteLocked(ProcessId pid, std::uint64_t address) {
-    auto& table = processes_.at(pid).pageTable;
+std::uint8_t MemoryManager::readByteLocked(ProcessId pid, std::uint64_t address) {
     const auto page = address / frameSize_;
-    const auto offset = address % frameSize_;
-    const auto& entry = table.at(page);
-    if (entry.resident) return ram_[entry.frame * frameSize_ + offset];
-    auto& bytes = backingStore_[{pid, page}]; // Never-loaded pages start zeroed.
-    if (bytes.empty()) bytes.assign(frameSize_, 0);
-    return bytes[offset];
+    const auto& entry = processes_.at(pid).pageTable.at(page);
+    if (entry.resident) return ram_[entry.frame * frameSize_ + address % frameSize_];
+    std::vector<std::uint8_t> bytes(frameSize_, 0);  
+    loadPageLocked({pid, page}, bytes.data());
+    return bytes[address % frameSize_];
+}
+
+void MemoryManager::writeByteLocked(ProcessId pid, std::uint64_t address, std::uint8_t value) {
+    const auto page = address / frameSize_;
+    const auto& entry = processes_.at(pid).pageTable.at(page);
+    if (entry.resident) {
+        ram_[entry.frame * frameSize_ + address % frameSize_] = value;
+        return;
+    }
+    std::vector<std::uint8_t> bytes(frameSize_, 0);
+    loadPageLocked({pid, page}, bytes.data());
+    bytes[address % frameSize_] = value;
+    storePageLocked({pid, page}, bytes.data());
 }
 
 std::uint16_t MemoryManager::read(ProcessId pid, std::uint64_t address) {
@@ -206,14 +217,9 @@ std::uint16_t MemoryManager::read(ProcessId pid, std::uint64_t address) {
     if (found == processes_.end() || found->second.size < 2 || address > found->second.size - 2) {
         throw MemoryAccessViolationError(pid, address);
     }
-    const auto readByte = [&](std::uint64_t at) -> std::uint16_t {
-        const auto page = at / frameSize_;
-        const auto& entry = found->second.pageTable.at(page);
-        if (entry.resident) return ram_[entry.frame * frameSize_ + at % frameSize_];
-        const auto stored = backingStore_.find({pid, page});
-        return stored == backingStore_.end() ? 0 : stored->second[at % frameSize_];
-    };
-    return static_cast<std::uint16_t>(readByte(address) | (readByte(address + 1) << 8));
+    const std::uint16_t low = readByteLocked(pid, address);
+    const std::uint16_t high = readByteLocked(pid, address + 1);
+    return static_cast<std::uint16_t>(low | (high << 8));
 }
 
 void MemoryManager::write(ProcessId pid, std::uint64_t address, std::uint16_t value) {
@@ -222,11 +228,8 @@ void MemoryManager::write(ProcessId pid, std::uint64_t address, std::uint16_t va
     if (found == processes_.end() || found->second.size < 2 || address > found->second.size - 2) {
         throw MemoryAccessViolationError(pid, address);
     }
-    const bool resident = found->second.pageTable.at(address / frameSize_).resident &&
-                          found->second.pageTable.at((address + 1) / frameSize_).resident;
-    byteLocked(pid, address) = static_cast<std::uint8_t>(value & 0xff);
-    byteLocked(pid, address + 1) = static_cast<std::uint8_t>(value >> 8);
-    if (!resident) markBackingDirtyLocked();
+    writeByteLocked(pid, address, static_cast<std::uint8_t>(value & 0xff));
+    writeByteLocked(pid, address + 1, static_cast<std::uint8_t>(value >> 8));
 }
 
 void MemoryManager::writeSymbol(ProcessId pid, std::uint64_t slot, std::uint16_t value) {
@@ -234,11 +237,8 @@ void MemoryManager::writeSymbol(ProcessId pid, std::uint64_t slot, std::uint16_t
     const auto found = processes_.find(pid);
     const auto address = slot * 2;
     if (found == processes_.end() || slot >= MaxVariables || address + 1 >= found->second.size) return;
-    const bool resident = found->second.pageTable.at(address / frameSize_).resident &&
-                          found->second.pageTable.at((address + 1) / frameSize_).resident;
-    byteLocked(pid, address) = static_cast<std::uint8_t>(value & 0xff);
-    byteLocked(pid, address + 1) = static_cast<std::uint8_t>(value >> 8);
-    if (!resident) markBackingDirtyLocked();
+    writeByteLocked(pid, address, static_cast<std::uint8_t>(value & 0xff));
+    writeByteLocked(pid, address + 1, static_cast<std::uint8_t>(value >> 8));
 }
 
 MemoryStats MemoryManager::stats() const {
@@ -263,41 +263,102 @@ MemoryStats MemoryManager::stats() const {
     return result;
 }
 
-// Human-readable dump of every page currently in the backing store.
-void MemoryManager::saveBackingStoreLocked() noexcept {
-    backingDirty_ = false;
-    lastSave_ = std::chrono::steady_clock::now();
-    if (backingStorePath_.empty()) return;
-    try {
-        std::ostringstream out;
-        const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-        std::tm local{};
+std::streamoff MemoryManager::lineOffset(std::uint64_t line) const noexcept {
+    return static_cast<std::streamoff>(line * (LineWidth + 1));
+}
+
+// Pads to LineWidth so every line is the same length, then overwrites line n.
+void MemoryManager::writeLineLocked(std::uint64_t line, const std::string& text) {
+    std::string padded = text.substr(0, LineWidth);
+    padded.resize(LineWidth, ' ');
+    padded += '\n';
+    store_.clear();
+    store_.seekp(lineOffset(line));
+    store_.write(padded.data(), static_cast<std::streamsize>(padded.size()));
+    if (!store_) throw std::runtime_error("Cannot write to backing store '" + backingStorePath_ + "'.");
+}
+
+void MemoryManager::writeHeaderLocked() {
+    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm local{};
 #ifdef _WIN32
-        localtime_s(&local, &now);
+    localtime_s(&local, &now);
 #else
-        localtime_r(&now, &local);
+    localtime_r(&now, &local);
 #endif
-        out << "CSOPESY backing store\n"
-            << "Updated: " << std::put_time(&local, "%Y-%m-%d %H:%M:%S") << '\n'
-            << "Page size: " << frameSize_ << " bytes\n"
-            << "Pages stored: " << backingStore_.size() << "\n";
-        for (const auto& entry : backingStore_) {
-            out << "\n[PID " << entry.first.first << " | page " << entry.first.second
-                << " | virtual 0x" << std::hex << std::uppercase << entry.first.second * frameSize_
-                << std::dec << std::nouppercase << "]\n";
-            for (std::size_t row = 0; row < entry.second.size(); row += 16) {
-                out << std::hex << std::uppercase << std::setw(4) << std::setfill('0') << row << ':';
-                for (std::size_t i = row; i < row + 16 && i < entry.second.size(); ++i) {
-                    out << ' ' << std::setw(2) << static_cast<unsigned>(entry.second[i]);
-                }
-                out << std::dec << std::nouppercase << std::setfill(' ') << '\n';
-            }
+    std::ostringstream updated;
+    updated << "Updated: " << std::put_time(&local, "%Y-%m-%d %H:%M:%S");
+    writeLineLocked(0, "CSOPESY backing store");
+    writeLineLocked(1, updated.str());
+    writeLineLocked(2, "Page size: " + std::to_string(frameSize_) + " bytes");
+    writeLineLocked(3, "Pages stored: " + std::to_string(storeSlots_.size()));
+    writeLineLocked(4, "");
+}
+
+// Eviction: give the page a block (reuse a freed one if possible), write it.
+void MemoryManager::storePageLocked(const PageKey& key, const std::uint8_t* bytes) {
+    auto found = storeSlots_.find(key);
+    if (found == storeSlots_.end()) {
+        std::uint64_t slot = slotCount_;
+        if (!freeSlots_.empty()) {
+            slot = freeSlots_.back();
+            freeSlots_.pop_back();
+        } else {
+            ++slotCount_;
         }
-        std::ofstream file(backingStorePath_, std::ios::trunc);
-        file << out.str();
-    } catch (...) {
-        // The backing store file is a debugging view; memory state stays in RAM.
+        found = storeSlots_.emplace(key, slot).first;
     }
+    const auto first = HeaderLines + found->second * blockLines();
+    char text[LineWidth + 1];
+    std::snprintf(text, sizeof text, "[PID %llu | page %llu | virtual 0x%llX]",
+                  static_cast<unsigned long long>(key.first), static_cast<unsigned long long>(key.second),
+                  static_cast<unsigned long long>(key.second * frameSize_));
+    writeLineLocked(first, text);
+    for (std::uint64_t row = 0; row < frameSize_ / 16; ++row) {
+        std::snprintf(text, sizeof text, "%04llX:", static_cast<unsigned long long>(row * 16));
+        std::string line = text;
+        for (std::uint64_t i = 0; i < 16; ++i) {
+            std::snprintf(text, sizeof text, " %02X", bytes[row * 16 + i]);
+            line += text;
+        }
+        writeLineLocked(first + 1 + row, line);
+    }
+    writeHeaderLocked();
+    store_.flush();
+}
+
+// Page fault: read the page's hex rows back from the file.
+bool MemoryManager::loadPageLocked(const PageKey& key, std::uint8_t* bytes) {
+    const auto found = storeSlots_.find(key);
+    if (found == storeSlots_.end()) return false;
+    const auto first = HeaderLines + found->second * blockLines();
+    std::string line(LineWidth, ' ');
+    for (std::uint64_t row = 0; row < frameSize_ / 16; ++row) {
+        store_.clear();
+        store_.seekg(lineOffset(first + 1 + row));
+        store_.read(&line[0], static_cast<std::streamsize>(LineWidth));
+        if (!store_) throw std::runtime_error("Cannot read backing store '" + backingStorePath_ + "'.");
+        // "0000: 2A 00 ..." -> byte i is at columns 6+3i and 7+3i.
+        for (std::uint64_t i = 0; i < 16; ++i) {
+            const int high = hexDigit(line[6 + 3 * i]), low = hexDigit(line[7 + 3 * i]);
+            if (high < 0 || low < 0) throw std::runtime_error("Backing store '" + backingStorePath_ + "' is corrupted.");
+            bytes[row * 16 + i] = static_cast<std::uint8_t>(high * 16 + low);
+        }
+    }
+    return true;
+}
+
+// Page restored or process finished: blank its block and free it for reuse.
+void MemoryManager::dropPageLocked(const PageKey& key) {
+    const auto found = storeSlots_.find(key);
+    if (found == storeSlots_.end()) return;
+    const auto first = HeaderLines + found->second * blockLines();
+    writeLineLocked(first, "[free block]");
+    for (std::uint64_t row = 0; row < frameSize_ / 16; ++row) writeLineLocked(first + 1 + row, "");
+    freeSlots_.push_back(found->second);
+    storeSlots_.erase(found);
+    writeHeaderLocked();
+    store_.flush();
 }
 
 } // namespace csopesy

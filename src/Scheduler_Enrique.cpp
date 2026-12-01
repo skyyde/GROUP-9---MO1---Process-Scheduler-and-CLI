@@ -212,7 +212,13 @@ bool CpuScheduler::pagesReadyLocked(ProcessId pid, Task& task) {
         // Out-of-range pages are ignored here; executeNext reports the violation.
         for (const auto page : memory_->pagesFor(ins.address)) pages.push_back(page);
     }
-    return pages.empty() || memory_->ensureResident(pid, pages) == 0;
+
+    if (pages.empty()) return true;
+
+for (int pass = 0; pass < 4; ++pass) {
+    if (memory_->ensureResident(pid, pages) == 0) return true;
+}
+return false;
 }
 
 void CpuScheduler::runCycleLocked(CpuCore& core) {

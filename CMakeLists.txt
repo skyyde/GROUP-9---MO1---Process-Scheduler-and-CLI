@@ -56,7 +56,11 @@ add_executable(mo2_kyla_tests src/tests/MO2_KylaTests.cpp)
 target_link_libraries(mo2_kyla_tests PRIVATE phase4_Enrique)
 add_test(NAME mo2_kyla_tests COMMAND mo2_kyla_tests)
 
-foreach(target phase1_Kyla phase2_Kyla phase3_Enrique phase4_Enrique csopesy phase34_tests mo2_kyla_tests)
+add_executable(mo2_enrique_tests src/tests/MO2_EnriqueTests.cpp)
+target_link_libraries(mo2_enrique_tests PRIVATE phase4_Enrique)
+add_test(NAME mo2_enrique_tests COMMAND mo2_enrique_tests)
+
+foreach(target phase1_Kyla phase2_Kyla phase3_Enrique phase4_Enrique csopesy phase34_tests mo2_kyla_tests mo2_enrique_tests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)

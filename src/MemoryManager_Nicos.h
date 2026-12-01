@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
@@ -20,7 +21,6 @@
 namespace csopesy {
 
 inline constexpr const char* DefaultBackingStorePath = "csopesy-backing-store.txt";
-inline constexpr std::chrono::milliseconds BackingStoreSaveInterval{200};
 
 // READ/WRITE outside a process's address space.
 class MemoryAccessViolationError : public std::runtime_error {
@@ -126,22 +126,29 @@ private:
     std::vector<std::uint8_t> ram_;       // frameCount * frameSize bytes.
     std::vector<PageKey> frameOwner_;     // Page held by each occupied frame.
     std::deque<std::uint64_t> fifo_;      // Occupied frames, oldest load first.
-    std::map<PageKey, std::vector<std::uint8_t>> backingStore_; // Evicted pages.
+    std::fstream store_;                          // The backing store file, kept open.
+    std::map<PageKey, std::uint64_t> storeSlots_; // Evicted page -> its block in the file.
+    std::vector<std::uint64_t> freeSlots_;        // Blocks freed for reuse.
+    std::uint64_t slotCount_ = 0;                 // Blocks ever created.
     std::set<PageKey> pinned_;            // Faulted in, not yet used: evict last.
     std::unordered_map<ProcessId, ProcessMemory> processes_;
     std::uint64_t pagedIn_ = 0;
     std::uint64_t pagedOut_ = 0;
     std::uint64_t pageFaults_ = 0;
-    bool backingDirty_ = false;
-    std::chrono::steady_clock::time_point lastSave_{};
 
     // Helpers below require the lock.
-    void markBackingDirtyLocked() noexcept;
-    std::uint8_t& byteLocked(ProcessId pid, std::uint64_t address);
+    std::uint8_t readByteLocked(ProcessId pid, std::uint64_t address);
+    void writeByteLocked(ProcessId pid, std::uint64_t address, std::uint8_t value);
     std::uint64_t takeFrameLocked(const std::set<std::uint64_t>& keepPages, ProcessId pid);
     void evictLocked(std::uint64_t frame);
     void releaseFrameLocked(std::uint64_t frame);
-    void saveBackingStoreLocked() noexcept;
+    std::uint64_t blockLines() const noexcept { return 1 + frameSize_ / 16; }
+    std::streamoff lineOffset(std::uint64_t line) const noexcept;
+    void writeLineLocked(std::uint64_t line, const std::string& text);
+    void writeHeaderLocked();
+    void storePageLocked(const PageKey& key, const std::uint8_t* bytes);
+    bool loadPageLocked(const PageKey& key, std::uint8_t* bytes);
+    void dropPageLocked(const PageKey& key);
 };
 
 } // namespace csopesy
