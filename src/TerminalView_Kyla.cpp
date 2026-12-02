@@ -227,6 +227,14 @@ void banner(std::ostream& out) {
     box.row("");
     box.border();
     box.row("CSOPESY / Process Scheduler and CLI", true);
+    box.border();
+    // Same header lines as the spec's main menu mockup.
+    box.row("Welcome to CSOPESY Emulator!");
+    box.row("");
+    box.row("Developers:");
+    box.row("Pallarca, Cedric / Cruz, Enrique / Aguirre, Kyla / Reyes, Nicos");
+    box.row("");
+    box.row("Last updated: 12-02-2026");
     box.border('=');
 }
 void status(std::ostream& out, bool /*session*/, bool /*input*/, bool configured,

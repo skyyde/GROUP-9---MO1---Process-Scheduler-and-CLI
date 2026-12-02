@@ -129,6 +129,9 @@ void testConfig() {
     check(rejects(configText(4, "rr", 5, 16384, 256, 4096, 64)), "min-mem-per-proc > max-mem-per-proc is rejected");
     check(!rejects(configText(1, "fcfs", 1, 64, 64, 64, 64)), "all memory settings at 2^6 are accepted");
     check(!rejects(configText(1, "fcfs", 1, 65536, 65536, 65536, 65536)), "all memory settings at 2^16 are accepted");
+    // Virtual memory: a process may be larger than physical memory (demand paging).
+    check(!rejects(configText(4, "rr", 5, 1024, 64, 64, 4096)), "max-mem-per-proc may exceed max-overall-mem");
+    check(rejects(configText(4, "rr", 5, 64, 128, 64, 64)), "mem-per-frame larger than max-overall-mem is rejected");
 }
 
 void testCommandParsing() {
@@ -139,8 +142,17 @@ void testCommandParsing() {
 
     const auto custom = parseCommand(
         R"x(screen -c process2 2048 "DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; WRITE 0x500 varA; READ varC 0x500; PRINT(\"Result: \" + varC)")x");
-    check(custom.type == CommandType::ScreenCreateCustom && custom.memorySize == 2048,
+    check(custom.type == CommandType::ScreenCreateCustom && custom.memorySize == 2048 && !custom.defaultMemory,
           "spec screen -c sample is recognized");
+    // The spec's literal sample has no size: screen -c process2 "DECLARE ...".
+    const auto noSize = parseCommand(R"x(screen -c process2 "DECLARE varA 10; PRINT(\"a  b\")")x");
+    check(noSize.type == CommandType::ScreenCreateCustom && noSize.defaultMemory &&
+          noSize.processName == "process2", "screen -c without a memory size is accepted");
+    check(noSize.instructions == "DECLARE varA 10; PRINT(\"a  b\")", "screen -c keeps instruction text exactly");
+    check(parseCommand(R"(screen -c p 256 extra "DECLARE x 1")").type == CommandType::Invalid,
+          "screen -c with an extra token before the instructions is invalid");
+    check(parseCommand(R"(screen -c p abc "DECLARE x 1")").type == CommandType::Invalid,
+          "screen -c with a non-numeric size is invalid");
     check(custom.instructions.find("PRINT(\"Result: \" + varC)") != std::string::npos,
           "escaped quotes in screen -c are unescaped");
     check(parseCommand(R"(screen -c p 256 "")").type == CommandType::Invalid, "screen -c with 0 instructions is invalid");
@@ -307,7 +319,12 @@ void testConsoleCommands() {
     const auto faulty = emu.registry().findByName("faulty");
     check(faulty && faulty->memoryAccessViolationAt && faulty->memoryAccessViolationAddress == 0x500 &&
           faulty->printLogs.empty(), "violation stops the process before later instructions");
-    const auto resume = squash(emu.run("screen -r faulty"));
+    const auto rawResume = emu.run("screen -r faulty");
+    check(std::regex_search(rawResume, std::regex(
+              "\nProcess faulty shut down due to memory access violation error that occurred at "
+              "[0-9]{2}:[0-9]{2}:[0-9]{2}\\. 0x500 invalid\\.\n")),
+          "violation message is printed exactly, on one unbroken line");
+    const auto resume = squash(rawResume);
     check(std::regex_search(resume, std::regex(
               "Processfaultyshutdownduetomemoryaccessviolationerrorthatoccurredat"
               "[0-9]{2}:[0-9]{2}:[0-9]{2}\\.0x500invalid\\.")),

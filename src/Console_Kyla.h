@@ -29,6 +29,8 @@ struct Command {
     std::string error;
     std::uint64_t memorySize = 0;
     std::string instructions;
+    // screen -c without a size: the console substitutes max-mem-per-proc.
+    bool defaultMemory = false;
 };
 
 Command parseCommand(const std::string& line);

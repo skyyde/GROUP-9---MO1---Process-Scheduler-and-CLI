@@ -13,3 +13,4 @@
 *.user
 /csopesy-log.txt
 /csopesy-backing-store.txt
+/e2e-work/

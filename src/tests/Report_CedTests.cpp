@@ -55,14 +55,14 @@ int main() {
     contains(formatted, "FINISHED PROCESSES", "finished section");
     contains(formatted, "active", "running process name");
     contains(formatted, "RUNNING", "running process state");
-    contains(formatted, "4/10", "running process progress");
+    contains(formatted, "4 / 10", "running process progress");
     contains(formatted, "ready", "ready process included");
     contains(formatted, "READY", "ready process state");
     contains(formatted, "sleeping", "sleeping process included");
     contains(formatted, "SLEEPING", "sleeping process state");
     contains(formatted, "finished", "finished process included");
     contains(formatted, "FINISHED", "finished process state");
-    contains(formatted, "10/10", "finished process progress");
+    contains(formatted, "10 / 10", "finished process progress");
     contains(formatted, "Created At", "creation timestamp");
 
     auto idleSnapshot = snapshot;
@@ -139,11 +139,11 @@ int main() {
                                 std::istreambuf_iterator<char>()};
         contains(saved, "active", "report-util includes running process");
         contains(saved, "RUNNING", "report-util includes running state");
-        contains(saved, "1/2", "report-util includes running progress");
+        contains(saved, "1 / 2", "report-util includes running progress");
         contains(saved, "ready", "report-util includes ready process");
-        contains(saved, "0/2", "report-util includes ready progress");
+        contains(saved, "0 / 2", "report-util includes ready progress");
         contains(saved, "finished", "report-util includes finished process");
-        contains(saved, "2/2", "report-util includes finished progress");
+        contains(saved, "2 / 2", "report-util includes finished progress");
         contains(output.str(), "saved to csopesy-log.txt", "report-util success message");
         (void)ready;
     } catch (const std::exception& error) {

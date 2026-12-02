@@ -98,18 +98,24 @@ Command parseCommand(const std::string& line) {
     }
     if (tokens[0] == "screen") {
         if (tokens.size() >= 2 && tokens[1] == "-c") {
-            std::istringstream customInput(line);
+            // screen -c <name> [<mem_size>] "<instructions>". The spec's own sample
+            // leaves out the size, so it is optional (console uses max-mem-per-proc).
+            const auto quote = line.find('"');
+            std::istringstream customInput(line.substr(0, quote));
             std::string screenWord;
             std::string option;
             std::string processName;
             std::string memoryToken;
+            std::string extra;
 
-            customInput >> screenWord >> option >> processName >> memoryToken;
+            customInput >> screenWord >> option >> processName >> memoryToken >> extra;
 
-            std::string instructions;
-            std::getline(customInput >> std::ws, instructions);
+            std::string instructions = quote == std::string::npos ? std::string{} : line.substr(quote);
+            const auto end = instructions.find_last_not_of(" \t\r\n");
+            instructions.erase(end == std::string::npos ? 0 : end + 1);
+            const bool defaultMemory = memoryToken.empty();
 
-            if (processName.empty() || memoryToken.empty() ||
+            if (processName.empty() || !extra.empty() ||
                 instructions.size() < 2 ||
                 instructions.front() != '"' ||
                 instructions.back() != '"') {
@@ -141,8 +147,8 @@ Command parseCommand(const std::string& line) {
                 memorySize
             );
 
-            if (result.ec != std::errc{} ||
-                result.ptr != memoryToken.data() + memoryToken.size() ||
+            if ((!defaultMemory && (result.ec != std::errc{} ||
+                                    result.ptr != memoryToken.data() + memoryToken.size())) ||
                 !validCustomInstructions(instructions)) {
                 return {
                     CommandType::Invalid,
@@ -151,13 +157,15 @@ Command parseCommand(const std::string& line) {
                 };
             }
 
-            return {
+            Command custom{
                 CommandType::ScreenCreateCustom,
                 processName,
                 {},
                 memorySize,
                 instructions
             };
+            custom.defaultMemory = defaultMemory;
+            return custom;
         }
         if (tokens.size() == 2 && tokens[1] == "-ls") {
             return {CommandType::ScreenList, {}, {}};
@@ -374,9 +382,10 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
                 return true;
             }
         }
+        const std::uint64_t memorySize = command.defaultMemory ? config_->maxMemPerProc : command.memorySize;
         if ((command.type == CommandType::ScreenCreate ||
             command.type == CommandType::ScreenCreateCustom) &&
-            !isValidMemorySize(command.memorySize)) {
+            !isValidMemorySize(memorySize)) {
             terminal::notice(output, "invalid memory allocation", "ERROR");
             return true;
         }
@@ -416,7 +425,7 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
             } else {
                 const auto pid = backend_->createProcess(
                     command.processName,
-                    command.memorySize,
+                    memorySize,
                     command.instructions
                 );
 
@@ -452,7 +461,7 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
             } else {
                 const auto pid = backend_->createProcess(
                     command.processName,
-                    command.memorySize
+                    memorySize
                 );
                 // A fast process may finish before attachment. Show its final
                 // information for this initial create, but never allow resume.
@@ -477,15 +486,12 @@ bool Console::executeCommand(const Command& command, std::ostream& output) {
                 );
             }
             else if (record->memoryAccessViolationAt.has_value()) {
-                // Exact MO2 spec wording.
-                terminal::notice(
-                    output,
-                    "Process " + record->name +
-                        " shut down due to memory access violation error that occurred at " +
-                        terminal::clockTime(*record->memoryAccessViolationAt) + ". " +
-                        terminal::hexAddress(record->memoryAccessViolationAddress) + " invalid.",
-                    "ERROR"
-                );
+                // Exact MO2 spec wording on one plain line: the message is wider
+                // than a notice box, and wrapping would split it mid-sentence.
+                output << "\nProcess " << record->name
+                       << " shut down due to memory access violation error that occurred at "
+                       << terminal::clockTime(*record->memoryAccessViolationAt) << ". "
+                       << terminal::hexAddress(record->memoryAccessViolationAddress) << " invalid.\n";
             }
             else if (record->state == ProcessState::FINISHED) {
                 // Spec: a finished process is reported the same as a missing one.

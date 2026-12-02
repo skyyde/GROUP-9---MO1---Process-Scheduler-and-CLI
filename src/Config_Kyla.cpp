@@ -136,11 +136,8 @@ Config parseConfig(std::istream& input) {
         );
     }
 
-    if (config.maxMemPerProc > config.maxOverallMem) {
-        throw ConfigError(
-            "Setting 'max-mem-per-proc' cannot exceed 'max-overall-mem'."
-        );
-    }
+    // A process may be larger than physical memory: demand paging keeps only
+    // its resident pages in frames, so max-mem-per-proc is not capped here.
     return config;
 }
 
