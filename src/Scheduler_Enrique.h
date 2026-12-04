@@ -102,6 +102,7 @@ private:
     std::deque<ProcessId> ready_;
     std::set<ProcessId> queued_;
     std::vector<ProcessId> sleeping_;
+    std::vector<ProcessId> memoryBlocked_;
     std::map<ProcessId, Task> tasks_;
     std::uint64_t tick_ = 0;
     std::function<void(std::uint64_t)> observer_;
