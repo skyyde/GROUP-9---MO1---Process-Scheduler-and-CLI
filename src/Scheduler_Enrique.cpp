@@ -226,11 +226,13 @@ void CpuScheduler::runCycleLocked(CpuCore& core) {
     const auto pid = *core.process;
     auto& task = tasks_.at(pid);
 
+    bool pageFaultWait = false;
     if (task.delayLeft > 0) {
         // Busy wait: keeps the core, no instruction runs.
         --task.delayLeft;
     } else if (!pagesReadyLocked(pid, task)) {
         pageFaultWait = true;
+        
         // Page fault: this cycle brought the page(s) in; the same instruction
         // is retried next cycle, repeating until its pages are resident.
     } else {
