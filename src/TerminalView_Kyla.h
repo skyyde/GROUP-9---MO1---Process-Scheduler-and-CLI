@@ -53,6 +53,7 @@ struct MemoryReport {
     std::vector<ProcessMemoryUsage> processes;
     std::uint64_t usedMemory() const noexcept { return usedFrames * frameSize; }
     std::uint64_t freeMemory() const noexcept { return totalMemory - usedMemory(); }
+    std::string schedulerError;
 };
 
 namespace terminal {
