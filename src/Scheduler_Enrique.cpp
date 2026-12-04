@@ -333,6 +333,7 @@ std::uint64_t CpuScheduler::activeCpuTicks() const {
 MemoryReport CpuScheduler::memoryReport() const {
     std::lock_guard<std::mutex> lock(mutex_);
     MemoryReport report;
+    report.schedulerError = lastError_;
     report.totalCores = cores_.size();
     for (const auto& core : cores_) report.busyCores += core.occupied() ? 1 : 0;
     report.idleTicks = idleTicks_;
