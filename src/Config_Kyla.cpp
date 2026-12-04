@@ -12,7 +12,7 @@ namespace csopesy {
 namespace {
 constexpr std::array<const char*, 11> RequiredKeys{
     "num-cpu", "scheduler", "quantum-cycles", "batch-process-freq",
-    "min-ins", "max-ins", "delay-per-exec",
+    "min-ins", "max-ins", "delays-per-exec",
     "max-overall-mem", "mem-per-frame",
     "min-mem-per-proc", "max-mem-per-proc"
 };
@@ -113,7 +113,7 @@ Config parseConfig(std::istream& input) {
         readNumber(values, "batch-process-freq", 1, MaxConfigCycles),
         readNumber(values, "min-ins", 1, MaxConfigCycles),
         readNumber(values, "max-ins", 1, MaxConfigCycles),
-        readNumber(values, "delay-per-exec", 0, MaxConfigCycles),
+        readNumber(values, "delays-per-exec", 0, MaxConfigCycles),
 
         // MO2 
         readMemorySetting(values, "max-overall-mem", 64),
