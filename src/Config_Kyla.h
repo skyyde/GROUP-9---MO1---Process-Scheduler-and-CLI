@@ -19,7 +19,7 @@ struct Config {
     std::uint64_t batchProcessFreq;
     std::uint64_t minIns;
     std::uint64_t maxIns;
-    std::uint64_t delayPerExec;
+    std::uint64_t delaysPerExec;
 
     // MO2 memory configuration
     std::uint64_t maxOverallMem;
