@@ -170,17 +170,51 @@ void CpuScheduler::tickLocked() {
     }
     sleeping_ = std::move(stillSleeping);
 
-    // 2. Dispatch READY processes to free cores.
+    // 2. Dispatch READY processes only if their memory allocation
+    // can fit in physical RAM.
+    const auto memoryStats = memory_ ? std::optional(memory_->stats()) : std::nullopt;
+    const std::uint64_t totalMemory = memoryStats
+        ? memoryStats->frameCount * memoryStats->frameSize
+        : 0;
+
     for (auto& core : cores_) {
         if (core.occupied() || ready_.empty()) continue;
-        const auto pid = ready_.front();
-        ready_.pop_front();
-        queued_.erase(pid);
-        registry_.dispatch(pid, core.id);
-        core.process = pid;
-        auto& task = tasks_.at(pid);
-        task.quantumLeft = config_.scheduler == SchedulerPolicy::RoundRobin ? config_.quantumCycles : 0;
-        storeCountersLocked(pid, task);
+
+        const auto attempts = ready_.size();
+
+        for (std::size_t i = 0; i < attempts; ++i) {
+            const auto pid = ready_.front();
+            ready_.pop_front();
+
+            bool canFit = true;
+
+            if (memoryStats) {
+                for (const auto& process : memoryStats->processes) {
+                    if (process.pid == pid && process.size > totalMemory) {
+                        canFit = false;
+                        break;
+                    }
+                }
+            }
+
+            if (!canFit) {
+                ready_.push_back(pid);
+                continue;
+            }
+
+            queued_.erase(pid);
+            registry_.dispatch(pid, core.id);
+            core.process = pid;
+
+            auto& task = tasks_.at(pid);
+            task.quantumLeft =
+                config_.scheduler == SchedulerPolicy::RoundRobin
+                    ? config_.quantumCycles
+                    : 0;
+
+            storeCountersLocked(pid, task);
+            break;
+        }
     }
 
     // 3. Run one cycle on every busy core. A core holding a process counts as
