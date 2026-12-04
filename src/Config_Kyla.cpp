@@ -116,10 +116,10 @@ Config parseConfig(std::istream& input) {
         readNumber(values, "delays-per-exec", 0, MaxConfigCycles),
 
         // MO2 
-        readMemorySetting(values, "max-overall-mem, 64"),
-        readMemorySetting(values, "mem-per-frame, 8"),
-        readMemorySetting(values, "min-mem-per-proc, 8"),
-        readMemorySetting(values, "max-mem-per-proc, 8")
+        readMemorySetting(values, "max-overall-mem", 64),
+        readMemorySetting(values, "mem-per-frame", 8),
+        readMemorySetting(values, "min-mem-per-proc", 8),
+        readMemorySetting(values, "max-mem-per-proc", 8)
     };
     if (config.minIns > config.maxIns) {
         throw ConfigError("Setting 'min-ins' must be less than or equal to 'max-ins'.");
