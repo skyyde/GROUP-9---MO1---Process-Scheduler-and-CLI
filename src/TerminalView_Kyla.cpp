@@ -484,6 +484,9 @@ void vmstat(std::ostream& out, const MemoryReport& report) {
         const auto value = std::to_string(line.second.first);
         box.row(std::string(digits - value.size() + 2, ' ') + value + ' ' + line.second.second + ' ' + line.first);
     }
+    if (!report.schedulerError.empty()) {
+        box.field("SCHEDULER ERROR", report.schedulerError);
+    }
     box.border();
 }
 } // namespace csopesy::terminal
