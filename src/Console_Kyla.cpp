@@ -20,10 +20,11 @@ struct SimpleCommand {
     const char* name;
     CommandType type;
 };
-constexpr std::array<SimpleCommand, 7> SimpleCommands{{
+constexpr std::array<SimpleCommand, 8> SimpleCommands{{
     {"initialize", CommandType::Initialize},
     {"exit", CommandType::Exit},
     {"scheduler-start", CommandType::SchedulerStart},
+    {"scheduler-test", CommandType::SchedulerStart},
     {"scheduler-stop", CommandType::SchedulerStop},
     {"report-util", CommandType::ReportUtil},
     {"process-smi", CommandType::ProcessSmi},
