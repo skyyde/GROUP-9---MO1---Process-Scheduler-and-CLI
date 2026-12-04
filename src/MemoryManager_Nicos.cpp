@@ -113,42 +113,72 @@ std::vector<std::uint64_t> MemoryManager::symbolTablePages(ProcessId pid) const 
     return pages;
 }
 
-std::uint64_t MemoryManager::ensureResident(ProcessId pid, const std::vector<std::uint64_t>& pages) {
+std::uint64_t MemoryManager::ensureResident(
+    ProcessId pid,
+    const std::vector<std::uint64_t>& pages
+) {
     std::lock_guard<std::mutex> lock(mutex_);
+
     const auto found = processes_.find(pid);
-    if (found == processes_.end() || frameCount_ == 0) return 0;
+    if (found == processes_.end() || frameCount_ == 0) {
+        return 0;
+    }
+
     auto& table = found->second.pageTable;
 
-    std::set<std::uint64_t> wanted;
-    for (const auto page : pages) {
-        if (page < table.size()) wanted.insert(page);
+    // A process larger than physical RAM cannot become fully resident.
+    // Keep it waiting instead of allowing partial paging to let it execute.
+    if (table.size() > frameCount_) {
+        return 1;
     }
-    // With fewer frames than needed pages, the extra pages are accessed in the
-    // backing store instead of thrashing forever.
-    while (wanted.size() > frameCount_) wanted.erase(std::prev(wanted.end()));
+
+    std::set<std::uint64_t> wanted;
+
+    for (const auto page : pages) {
+        if (page < table.size()) {
+            wanted.insert(page);
+        }
+    }
 
     std::uint64_t faults = 0;
+
     for (const auto page : wanted) {
-        if (table[page].resident) continue;
+        if (table[page].resident) {
+            continue;
+        }
+
         ++faults;
         ++pageFaults_;
+
         const auto frame = takeFrameLocked(wanted, pid);
         const PageKey key{pid, page};
         auto* destination = ram_.data() + frame * frameSize_;
-                // Evicted before: read it back from the file. Never used: zeros.
-        if (loadPageLocked(key, destination)) dropPageLocked(key);
-        else std::fill(destination, destination + frameSize_, std::uint8_t{0});
-        
+
+        if (loadPageLocked(key, destination)) {
+            dropPageLocked(key);
+        } else {
+            std::fill(
+                destination,
+                destination + frameSize_,
+                std::uint8_t{0}
+            );
+        }
+
         frames_[frame] = true;
         frameOwner_[frame] = key;
         fifo_.push_back(frame);
         table[page] = PageTableEntry{true, frame};
+
         ++pagedIn_;
         pinned_.insert(key);
     }
+
     if (faults == 0) {
-        for (const auto page : wanted) pinned_.erase({pid, page}); // About to be used.
+        for (const auto page : wanted) {
+            pinned_.erase({pid, page});
+        }
     }
+
     return faults;
 }
 
