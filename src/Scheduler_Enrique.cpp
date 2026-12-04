@@ -153,65 +153,92 @@ std::uint64_t CpuScheduler::runUntilIdle(std::uint64_t maxTicks) {
 void CpuScheduler::tickLocked() {
     ++tick_;
 
-    // 1. Wake or count down sleepers.
+    // 1. Wake sleeping processes.
     std::vector<ProcessId> stillSleeping;
+
     for (const auto pid : sleeping_) {
         auto& task = tasks_.at(pid);
-        bool pageFaultWait = false;
+
         if (task.sleepLeft == 0) {
             registry_.wake(pid);
-            if (isFinished(*task.program, task.state.progress)) finishLocked(pid);
-            else enqueueLocked(pid);
+
+            if (isFinished(*task.program, task.state.progress))
+                finishLocked(pid);
+            else
+                enqueueLocked(pid);
         } else {
             --task.sleepLeft;
             registry_.setSleepTicks(pid, task.sleepLeft);
             stillSleeping.push_back(pid);
         }
     }
+
     sleeping_ = std::move(stillSleeping);
 
-    // 2. Dispatch READY processes to free cores.
+    // 2. Retry processes waiting for memory.
+    std::vector<ProcessId> stillBlocked;
+
+    for (const auto pid : memoryBlocked_) {
+        const auto found = tasks_.find(pid);
+        if (found == tasks_.end()) continue;
+
+        auto& task = found->second;
+
+        if (pagesReadyLocked(pid, task)) {
+            enqueueLocked(pid);
+        } else {
+            stillBlocked.push_back(pid);
+        }
+    }
+
+    memoryBlocked_ = std::move(stillBlocked);
+
+    // 3. Dispatch READY processes.
     for (auto& core : cores_) {
         if (core.occupied() || ready_.empty()) continue;
-    
+
         const auto pid = ready_.front();
         ready_.pop_front();
         queued_.erase(pid);
-    
+
         registry_.dispatch(pid, core.id);
         core.process = pid;
-    
+
         auto& task = tasks_.at(pid);
         task.quantumLeft =
             config_.scheduler == SchedulerPolicy::RoundRobin
                 ? config_.quantumCycles
                 : 0;
-    
+
         storeCountersLocked(pid, task);
     }
 
-    // 3. Run one cycle on every busy core.
+    // 4. Execute processes or release cores when memory is unavailable.
     for (auto& core : cores_) {
         if (!core.occupied()) {
             ++idleTicks_;
             continue;
         }
-    
+
         const auto pid = *core.process;
         auto& task = tasks_.at(pid);
-    
-        // A process waiting for pages is not actively using the CPU.
+
         if (task.delayLeft == 0 && !pagesReadyLocked(pid, task)) {
-            runCycleLocked(core);
+            storeCountersLocked(pid, task);
+            registry_.releaseToReady(pid);
+            core.process.reset();
+            memoryBlocked_.push_back(pid);
+
             ++idleTicks_;
             continue;
         }
-    
+
         ++activeTicks_;
         runCycleLocked(core);
     }
-    
-    if (memory_) memory_->flushBackingStoreIfDue();
+
+    if (memory_)
+        memory_->flushBackingStoreIfDue();
 }
 
 bool CpuScheduler::pagesReadyLocked(ProcessId pid, Task& task) {
