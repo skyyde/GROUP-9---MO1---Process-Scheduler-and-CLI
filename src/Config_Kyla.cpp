@@ -70,6 +70,9 @@ Config parseConfig(std::istream& input) {
             if (!(tokens >> key)) {
                 continue;
             }
+            if (key == "delay-per-exec") {
+                key = "delays-per-exec";
+            }
             bool known = false;
             for (const auto* required : RequiredKeys) {
                 known = known || key == required;
