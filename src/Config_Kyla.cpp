@@ -41,10 +41,11 @@ bool isPowerOfTwo(std::uint64_t value) {
 
 std::uint64_t readMemorySetting(
     const std::map<std::string, std::string>& values,
-    const std::string& key) {
+    const std::string& key, 
+    std::uint64_t minimum = MinMemorySize) {
 
     const auto number = readNumber(
-        values, key, MinMemorySize, MaxMemorySize
+        values, key, minimum, MaxMemorySize
     );
 
     if (!isPowerOfTwo(number)) {
@@ -115,10 +116,10 @@ Config parseConfig(std::istream& input) {
         readNumber(values, "delays-per-exec", 0, MaxConfigCycles),
 
         // MO2 
-        readMemorySetting(values, "max-overall-mem"),
-        readMemorySetting(values, "mem-per-frame"),
-        readMemorySetting(values, "min-mem-per-proc"),
-        readMemorySetting(values, "max-mem-per-proc")
+        readMemorySetting(values, "max-overall-mem, 64"),
+        readMemorySetting(values, "mem-per-frame, 8"),
+        readMemorySetting(values, "min-mem-per-proc, 8"),
+        readMemorySetting(values, "max-mem-per-proc, 8")
     };
     if (config.minIns > config.maxIns) {
         throw ConfigError("Setting 'min-ins' must be less than or equal to 'max-ins'.");
