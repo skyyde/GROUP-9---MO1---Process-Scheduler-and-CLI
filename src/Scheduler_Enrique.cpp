@@ -149,6 +149,7 @@ void CpuScheduler::tickLocked() {
     std::vector<ProcessId> stillSleeping;
     for (const auto pid : sleeping_) {
         auto& task = tasks_.at(pid);
+        bool pageFaultWait = false;
         if (task.sleepLeft == 0) {
             registry_.wake(pid);
             if (isFinished(*task.program, task.state.progress)) finishLocked(pid);
@@ -229,6 +230,7 @@ void CpuScheduler::runCycleLocked(CpuCore& core) {
         // Busy wait: keeps the core, no instruction runs.
         --task.delayLeft;
     } else if (!pagesReadyLocked(pid, task)) {
+        pageFaultWait = true;
         // Page fault: this cycle brought the page(s) in; the same instruction
         // is retried next cycle, repeating until its pages are resident.
     } else {
@@ -263,7 +265,7 @@ void CpuScheduler::runCycleLocked(CpuCore& core) {
         task.delayLeft = config_.delaysPerExec;
     }
 
-    if (config_.scheduler == SchedulerPolicy::RoundRobin) {
+    if (config_.scheduler == SchedulerPolicy::RoundRobin && !pageFaultWait) {
         // Busy-wait cycles count toward the quantum.
         if (task.quantumLeft > 0) --task.quantumLeft;
         if (task.quantumLeft == 0) {
