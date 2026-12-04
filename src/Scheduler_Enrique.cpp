@@ -73,6 +73,14 @@ void CpuScheduler::threadMain(std::chrono::milliseconds interval) {
             std::lock_guard<std::mutex> lock(threadMutex_);
             threadRunning_ = false;
             return;
+        } catch (...) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                lastError_ = "Unknown scheduler error.";
+            }
+            std::lock_guard<std::mutex> lock(threadMutex_);
+            threadRunning_ = false;
+            return;
         }
         next += interval;
         const auto now = std::chrono::steady_clock::now();
