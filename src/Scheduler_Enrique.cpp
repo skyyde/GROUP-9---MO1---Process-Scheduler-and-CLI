@@ -171,43 +171,46 @@ void CpuScheduler::tickLocked() {
     sleeping_ = std::move(stillSleeping);
 
     // 2. Dispatch READY processes to free cores.
-    // If even the minimum process allocation exceeds total RAM,
-    // no process can be dispatched.
-    const bool impossibleMemory =
-        config_.minMemPerProc > config_.maxOverallMem;
-
-    if (!impossibleMemory) {
-        for (auto& core : cores_) {
-            if (core.occupied() || ready_.empty()) continue;
-
-            const auto pid = ready_.front();
-            ready_.pop_front();
-            queued_.erase(pid);
-
-            registry_.dispatch(pid, core.id);
-            core.process = pid;
-
-            auto& task = tasks_.at(pid);
-            task.quantumLeft =
-                config_.scheduler == SchedulerPolicy::RoundRobin
-                    ? config_.quantumCycles
-                    : 0;
-
-            storeCountersLocked(pid, task);
-        }
-    }
-
-    // 3. Run one cycle on every busy core. A core holding a process counts as
-    // active even while busy-waiting or handling a page fault.
     for (auto& core : cores_) {
-        if (core.occupied()) {
-            ++activeTicks_;
-            runCycleLocked(core);
-        } else {
-            ++idleTicks_;
-        }
+        if (core.occupied() || ready_.empty()) continue;
+    
+        const auto pid = ready_.front();
+        ready_.pop_front();
+        queued_.erase(pid);
+    
+        registry_.dispatch(pid, core.id);
+        core.process = pid;
+    
+        auto& task = tasks_.at(pid);
+        task.quantumLeft =
+            config_.scheduler == SchedulerPolicy::RoundRobin
+                ? config_.quantumCycles
+                : 0;
+    
+        storeCountersLocked(pid, task);
     }
-    // MO2: keep csopesy-backing-store.txt current without rewriting it per eviction.
+
+    // 3. Run one cycle on every busy core.
+    for (auto& core : cores_) {
+        if (!core.occupied()) {
+            ++idleTicks_;
+            continue;
+        }
+    
+        const auto pid = *core.process;
+        auto& task = tasks_.at(pid);
+    
+        // A process waiting for pages is not actively using the CPU.
+        if (task.delayLeft == 0 && !pagesReadyLocked(pid, task)) {
+            runCycleLocked(core);
+            ++idleTicks_;
+            continue;
+        }
+    
+        ++activeTicks_;
+        runCycleLocked(core);
+    }
+    
     if (memory_) memory_->flushBackingStoreIfDue();
 }
 
